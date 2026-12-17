@@ -1,0 +1,16 @@
+# Build output
+/bin/
+/gateflow
+/gateflow.exe
+*.test
+*.out
+
+# Local configuration and secrets
+.env
+*.local.json
+
+# Editors and OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

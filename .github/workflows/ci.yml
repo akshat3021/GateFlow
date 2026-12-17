@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      # Actions are pinned to commit SHAs; the comment names the release each SHA
+      # is (resolved with `git ls-remote --tags`). Update both together.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Go version policy: go.mod's `go` line names the oldest supported Go
+      # release (currently 1.26). setup-go reads it as a semver range (1.26 means
+      # >=1.26.0 <1.27.0), and check-latest makes it install the newest 1.26.x
+      # patch instead of whichever patch the runner image happens to have cached.
+      # GOTOOLCHAIN is forced to "local", so the go command never downloads another
+      # toolchain. There are no dependencies, so the module cache is disabled.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: true
+          cache: false
+
+      - name: Go version
+        run: |
+          go version
+          go env GOOS GOARCH CGO_ENABLED
+
+      - name: Verify formatting
+        if: runner.os == 'Linux'
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "These files are not gofmt-formatted:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Verify modules
+        if: runner.os == 'Linux'
+        run: |
+          go mod verify
+          go mod tidy -diff
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test -count=1 ./...
+
+      # Mandatory on Linux: the race detector needs cgo and a C compiler, which
+      # ubuntu-latest provides. Windows runs the normal tests above and never
+      # depends on a Windows C toolchain.
+      - name: Test with race detector
+        if: runner.os == 'Linux'
+        run: go test -race -count=1 ./...
+
+      - name: Build
+        run: go build ./...
