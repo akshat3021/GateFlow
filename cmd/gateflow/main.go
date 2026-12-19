@@ -13,6 +13,7 @@ import (
 	"syscall"
 
 	"github.com/akshat3021/GateFlow/internal/config"
+	"github.com/akshat3021/GateFlow/internal/gateway"
 	"github.com/akshat3021/GateFlow/internal/server"
 )
 
@@ -39,7 +40,13 @@ func run(args []string) error {
 	}
 
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
-	log.Info("starting", "config", *path)
+	log.Info("starting", "config", *path, "upstreams", len(cfg.Upstreams), "routes", len(cfg.Routes))
+
+	gw, err := gateway.New(cfg, log)
+	if err != nil {
+		return fmt.Errorf("build gateway: %w", err)
+	}
+	defer gw.Close() // releases pooled upstream connections after Serve returns
 
 	ln, err := net.Listen("tcp", cfg.Server.ListenAddr)
 	if err != nil {
@@ -48,5 +55,5 @@ func run(args []string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return server.New(cfg.Server, log).Serve(ctx, ln)
+	return server.New(cfg.Server, gw, log).Serve(ctx, ln)
 }

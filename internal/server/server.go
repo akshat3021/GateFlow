@@ -1,5 +1,6 @@
-// Package server runs the GateFlow HTTP listener: the liveness endpoint, explicit
-// timeouts and bounded graceful shutdown. It does not forward requests yet.
+// Package server runs the GateFlow HTTP listener: explicit timeouts, a bounded
+// header size and bounded graceful shutdown. It serves whatever http.Handler it
+// is given; routing and proxying live in package gateway.
 //
 // Shutdown has distinct stages, and only some are guarantees:
 //
@@ -17,7 +18,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -25,8 +25,6 @@ import (
 
 	"github.com/akshat3021/GateFlow/internal/config"
 )
-
-const healthBody = `{"status":"ok"}` + "\n"
 
 // Server owns one http.Server and its shutdown policy.
 type Server struct {
@@ -36,10 +34,11 @@ type Server struct {
 }
 
 // New builds a Server from validated configuration. It opens no listener.
-func New(cfg config.Server, log *slog.Logger) *Server {
+func New(cfg config.Server, handler http.Handler, log *slog.Logger) *Server {
 	return &Server{
 		srv: &http.Server{
-			Handler:           newHandler(),
+			Handler:           handler,
+			MaxHeaderBytes:    cfg.MaxHeaderBytes,
 			ReadHeaderTimeout: cfg.ReadHeaderTimeout.Duration,
 			ReadTimeout:       cfg.ReadTimeout.Duration,
 			WriteTimeout:      cfg.WriteTimeout.Duration,
@@ -98,20 +97,4 @@ func (s *Server) shutdown(ctx context.Context, serveErr <-chan error) error {
 	}
 	s.log.Info("shutdown complete")
 	return nil
-}
-
-// newHandler registers the routes. Unknown paths get the mux's 404 and known
-// paths with the wrong method get its 405 with an Allow header.
-func newHandler() http.Handler {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", healthz)
-	return mux
-}
-
-// healthz reports process liveness only; it says nothing about upstreams.
-func healthz(w http.ResponseWriter, _ *http.Request) {
-	h := w.Header()
-	h.Set("Content-Type", "application/json")
-	h.Set("Cache-Control", "no-store")
-	_, _ = io.WriteString(w, healthBody)
 }

@@ -3,13 +3,11 @@ package server
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -19,6 +17,9 @@ import (
 )
 
 const testWait = 5 * time.Second
+
+// ok is a stand-in handler; routing and health are tested in package gateway.
+var ok = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok") })
 
 func discardLogger() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
 
@@ -84,82 +85,6 @@ func waitRefused(t *testing.T, addr string) {
 	t.Fatal("listener still accepting connections after shutdown began")
 }
 
-func TestHealthz(t *testing.T) {
-	rec := httptest.NewRecorder()
-	newHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
-
-	if rec.Code != http.StatusOK {
-		t.Errorf("status = %d, want 200", rec.Code)
-	}
-	if ct := rec.Header().Get("Content-Type"); ct != "application/json" {
-		t.Errorf("Content-Type = %q", ct)
-	}
-	if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
-		t.Errorf("Cache-Control = %q", cc)
-	}
-	var body map[string]string
-	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
-		t.Fatalf("body %q is not JSON: %v", rec.Body, err)
-	}
-	if len(body) != 1 || body["status"] != "ok" {
-		t.Errorf("body = %v, want only status=ok", body)
-	}
-}
-
-func TestUnknownPathsReturn404(t *testing.T) {
-	for _, path := range []string{"/", "/nope", "/healthz/", "/healthz/x", "/HEALTHZ", "/healthz.json"} {
-		rec := httptest.NewRecorder()
-		newHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
-		if rec.Code != http.StatusNotFound {
-			t.Errorf("GET %s = %d, want 404", path, rec.Code)
-		}
-	}
-}
-
-func TestHealthzMethods(t *testing.T) {
-	for _, m := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodOptions} {
-		rec := httptest.NewRecorder()
-		newHandler().ServeHTTP(rec, httptest.NewRequest(m, "/healthz", nil))
-		if rec.Code != http.StatusMethodNotAllowed {
-			t.Errorf("%s /healthz = %d, want 405", m, rec.Code)
-		}
-		if allow := rec.Header().Get("Allow"); !strings.Contains(allow, "GET") {
-			t.Errorf("%s /healthz Allow = %q, want it to list GET", m, allow)
-		}
-	}
-
-	rec := httptest.NewRecorder()
-	newHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodHead, "/healthz", nil))
-	if rec.Code != http.StatusOK {
-		t.Errorf("HEAD /healthz = %d, want 200", rec.Code)
-	}
-}
-
-func TestHealthzConcurrent(t *testing.T) {
-	ts := httptest.NewServer(newHandler())
-	defer ts.Close()
-
-	var wg sync.WaitGroup
-	for range 32 {
-		wg.Go(func() {
-			for range 25 {
-				resp, err := ts.Client().Get(ts.URL + "/healthz")
-				if err != nil {
-					t.Error(err)
-					return
-				}
-				body, _ := io.ReadAll(resp.Body)
-				_ = resp.Body.Close()
-				if resp.StatusCode != http.StatusOK || string(body) != healthBody {
-					t.Errorf("status=%d body=%q", resp.StatusCode, body)
-					return
-				}
-			}
-		})
-	}
-	wg.Wait()
-}
-
 func TestServerTimeoutsComeFromConfig(t *testing.T) {
 	cfg := config.Server{
 		ListenAddr:        "127.0.0.1:1",
@@ -168,8 +93,12 @@ func TestServerTimeoutsComeFromConfig(t *testing.T) {
 		WriteTimeout:      config.Duration{Duration: 3 * time.Second},
 		IdleTimeout:       config.Duration{Duration: 4 * time.Second},
 		ShutdownTimeout:   config.Duration{Duration: 5 * time.Second},
+		MaxHeaderBytes:    4096,
 	}
-	s := New(cfg, discardLogger())
+	s := New(cfg, ok, discardLogger())
+	if s.srv.MaxHeaderBytes != cfg.MaxHeaderBytes {
+		t.Errorf("MaxHeaderBytes = %d, want %d", s.srv.MaxHeaderBytes, cfg.MaxHeaderBytes)
+	}
 	got := [5]time.Duration{s.srv.ReadHeaderTimeout, s.srv.ReadTimeout, s.srv.WriteTimeout, s.srv.IdleTimeout, s.shutdownTimeout}
 	want := [5]time.Duration{1 * time.Second, 2 * time.Second, 3 * time.Second, 4 * time.Second, 5 * time.Second}
 	if got != want {
@@ -177,12 +106,38 @@ func TestServerTimeoutsComeFromConfig(t *testing.T) {
 	}
 }
 
-func TestServeAndGracefulShutdown(t *testing.T) {
-	var logs bytes.Buffer
-	s := New(testConfig(testWait), slog.New(slog.NewJSONHandler(&logs, nil)))
+// An oversized header block is refused by net/http itself with 431, before any
+// handler (and therefore before any upstream) runs.
+func TestMaxHeaderBytesEnforced(t *testing.T) {
+	cfg := testConfig(testWait)
+	cfg.MaxHeaderBytes = 1024
+	reached := make(chan struct{}, 1)
+	s := New(cfg, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached <- struct{}{} }), discardLogger())
 	r := start(t, s)
 
-	resp, err := noKeepAliveClient().Get(r.url("/healthz"))
+	req, _ := http.NewRequest(http.MethodGet, r.url("/"), nil)
+	req.Header.Set("X-Big", strings.Repeat("a", 16<<10))
+	resp, err := noKeepAliveClient().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusRequestHeaderFieldsTooLarge {
+		t.Errorf("status = %d, want 431", resp.StatusCode)
+	}
+	select {
+	case <-reached:
+		t.Error("handler ran for an oversized header block")
+	default:
+	}
+}
+
+func TestServeAndGracefulShutdown(t *testing.T) {
+	var logs bytes.Buffer
+	s := New(testConfig(testWait), ok, slog.New(slog.NewJSONHandler(&logs, nil)))
+	r := start(t, s)
+
+	resp, err := noKeepAliveClient().Get(r.url("/"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -242,7 +197,7 @@ func asyncGet(url string) <-chan result {
 
 func TestShutdownLetsInFlightRequestFinish(t *testing.T) {
 	entered, release := make(chan struct{}, 1), make(chan struct{})
-	s := New(testConfig(testWait), discardLogger())
+	s := New(testConfig(testWait), ok, discardLogger())
 	s.srv.Handler = blockingHandler(entered, release)
 	r := start(t, s)
 
@@ -275,7 +230,7 @@ func TestShutdownTimeoutForcesClose(t *testing.T) {
 	stop := sync.OnceFunc(func() { close(release) })
 	defer stop()
 	blocked := blockingHandler(entered, release) // ignores its request context on purpose
-	s := New(testConfig(100*time.Millisecond), discardLogger())
+	s := New(testConfig(100*time.Millisecond), ok, discardLogger())
 	s.srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer close(exited)
 		blocked.ServeHTTP(w, r)
@@ -322,7 +277,7 @@ func TestShutdownTimeoutForcesClose(t *testing.T) {
 // Forced closure cancels the request context, so a handler that honours it stops.
 func TestForcedCloseCancelsRequestContext(t *testing.T) {
 	entered, cancelled := make(chan struct{}, 1), make(chan struct{})
-	s := New(testConfig(100*time.Millisecond), discardLogger())
+	s := New(testConfig(100*time.Millisecond), ok, discardLogger())
 	s.srv.Handler = http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		entered <- struct{}{}
 		<-r.Context().Done()
@@ -355,7 +310,7 @@ func TestShutdownReportsPendingListenerFailure(t *testing.T) {
 	serveErr := make(chan error, 1)
 	serveErr <- boom
 
-	err := New(testConfig(time.Second), discardLogger()).shutdown(context.Background(), serveErr)
+	err := New(testConfig(time.Second), ok, discardLogger()).shutdown(context.Background(), serveErr)
 	if !errors.Is(err, boom) {
 		t.Errorf("shutdown = %v, want it to wrap %v", err, boom)
 	}
@@ -365,7 +320,7 @@ func TestShutdownTreatsErrServerClosedAsClean(t *testing.T) {
 	serveErr := make(chan error, 1)
 	serveErr <- http.ErrServerClosed
 
-	if err := New(testConfig(time.Second), discardLogger()).shutdown(context.Background(), serveErr); err != nil {
+	if err := New(testConfig(time.Second), ok, discardLogger()).shutdown(context.Background(), serveErr); err != nil {
 		t.Errorf("shutdown = %v, want nil", err)
 	}
 }
@@ -378,7 +333,7 @@ func (failingListener) Addr() net.Addr              { return &net.TCPAddr{IP: ne
 
 func TestServePropagatesListenerFailure(t *testing.T) {
 	boom := errors.New("accept exploded")
-	s := New(testConfig(time.Second), discardLogger())
+	s := New(testConfig(time.Second), ok, discardLogger())
 
 	errc := make(chan error, 1)
 	go func() { errc <- s.Serve(context.Background(), failingListener{boom}) }()
@@ -400,7 +355,7 @@ func TestServeWithClosedListener(t *testing.T) {
 	}
 	_ = ln.Close()
 
-	s := New(testConfig(time.Second), discardLogger())
+	s := New(testConfig(time.Second), ok, discardLogger())
 	errc := make(chan error, 1)
 	go func() { errc <- s.Serve(context.Background(), ln) }()
 	select {

@@ -1,0 +1,18 @@
+{
+  "server": {
+    "listen_addr": "127.0.0.1:8080"
+  },
+  "proxy": {
+    "request_timeout": "2s",
+    "response_header_timeout": "2s",
+    "max_request_body_bytes": 65536
+  },
+  "upstreams": [
+    { "name": "users", "url": "http://127.0.0.1:9001" },
+    { "name": "products", "url": "http://127.0.0.1:9002" }
+  ],
+  "routes": [
+    { "path_prefix": "/api/users", "upstream": "users", "strip_prefix": true },
+    { "path_prefix": "/api/products", "upstream": "products", "strip_prefix": true }
+  ]
+}

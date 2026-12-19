@@ -1,84 +1,193 @@
 # GateFlow
 
-GateFlow is a lightweight API gateway and traffic manager written in Go, built as a learning and
-portfolio project.
+GateFlow is a lightweight API gateway written in Go, built as a learning and portfolio project.
+It routes incoming HTTP requests by path prefix to fixed upstream services and proxies them.
 
-> **Status: early development (Phase 0).** GateFlow currently starts an HTTP server with a
-> liveness endpoint. It does **not** proxy or forward any requests yet.
+> **Status: early development (Phase 1 of 7, final correction awaiting verification).** GateFlow is a working HTTP
+> reverse proxy with configurable routing and strict request validation. It does **not** yet have
+> load balancing, health checking of upstreams, authentication, rate limiting, circuit breakers,
+> metrics or a dashboard. It has not been benchmarked and should not be exposed to untrusted
+> networks. See [ARCHITECTURE.md](ARCHITECTURE.md) and [PROJECT_STATE.md](PROJECT_STATE.md).
 
 ## What works today
 
-- JSON configuration with strict validation (unknown fields, `null`, repeated keys, bad addresses
-  and bad timeouts are rejected before any port is opened).
-- HTTP server with explicit timeouts, structured JSON logging and graceful shutdown on
-  `SIGINT`/`SIGTERM`.
-- `GET /healthz` liveness endpoint.
-
-Everything else (routing, load balancing, health checks, rate limiting, circuit breakers,
-authentication, metrics) is planned. See [ARCHITECTURE.md](ARCHITECTURE.md) and
-[PROJECT_STATE.md](PROJECT_STATE.md).
+- JSON configuration with strict validation (unknown fields, `null`, repeated keys, bad URLs, bad
+  routes and bad limits are rejected before any port is opened).
+- Longest-prefix routing on whole path segments, with optional prefix stripping.
+- Reverse proxying with `net/http/httputil.ReverseProxy`: one shared, bounded connection pool;
+  per-request deadline; client cancellation propagates to the upstream.
+- Request hardening: ambiguous paths rejected (never "cleaned"), request-body size limit with a
+  body-buffer budget, header size limit, request trailers refused, forwarding headers replaced,
+  hop-by-hop headers removed, `CONNECT` / absolute-form / upgrade requests refused.
+- Failure logs carry only a fixed error class and safe metadata, never raw error text.
+- Clear failure semantics: 400, 404, 408, 413, 501, 502, 503 (body-buffer capacity only), 504.
+- `GET /healthz` liveness endpoint, structured JSON logs, graceful shutdown.
+- `mock-upstream`, a small demonstration service for trying it all out.
 
 ## Prerequisites
 
-- Go 1.26 or newer.
-- Git.
+- Go 1.26 or newer, and Git. No Docker, Redis or database.
 - A compatible C compiler only if you want to run the race detector locally (`go test -race`);
-  it is optional because Linux CI always runs it.
+  Linux CI always runs it.
 
-## Run
+## Quick demo (three processes)
 
-Linux / macOS:
+Open four terminals in the repository directory.
 
-```sh
-go run ./cmd/gateflow -config configs/example.json
+### Windows (CMD)
+
+```bat
+:: Terminal 1 - mock users service
+go run .\cmd\mock-upstream -name users -listen 127.0.0.1:9001
+
+:: Terminal 2 - mock products service
+go run .\cmd\mock-upstream -name products -listen 127.0.0.1:9002
+
+:: Terminal 3 - the gateway
+go run .\cmd\gateflow -config configs\demo.json
 ```
 
-Windows (PowerShell):
+Terminal 4 (`curl.exe` ships with Windows 10 and 11; in CMD keep the quotes around URLs that
+contain `&`):
 
-```powershell
-go run .\cmd\gateflow -config configs\example.json
+```bat
+curl.exe -i http://127.0.0.1:8080/healthz
+curl.exe -i http://127.0.0.1:8080/api/users/42
+curl.exe -i http://127.0.0.1:8080/api/products/7
+curl.exe -i "http://127.0.0.1:8080/api/users/search?tag=a&tag=b&q=%E2%82%AC"
+curl.exe -i -X POST -H "Content-Type: text/plain" -d "hello" http://127.0.0.1:8080/api/products/new
+curl.exe -i http://127.0.0.1:8080/nope
+curl.exe -i --path-as-is http://127.0.0.1:8080/api/users/../products/1
+curl.exe -i "http://127.0.0.1:8080/api/users/slow?delay=5s"
+powershell -NoProfile -Command "[IO.File]::WriteAllBytes('%TEMP%\big.bin', (New-Object byte[] 100000))"
+curl.exe -i -X POST --data-binary @%TEMP%\big.bin http://127.0.0.1:8080/api/users/upload
 ```
 
-Stop it with Ctrl+C; it finishes in-flight requests (up to `shutdown_timeout`) and exits.
+Then press Ctrl+C in Terminal 2 (products) and run `curl.exe -i http://127.0.0.1:8080/api/products/1`.
+These are written for typing at a CMD prompt (single `%`); inside a `.bat` file write `%%` instead.
+They have not been executed on Windows by the author of this phase (see PROJECT_STATE.md).
 
-## Health endpoint
+### Linux / macOS
 
 ```sh
+go run ./cmd/mock-upstream -name users    -listen 127.0.0.1:9001 &
+go run ./cmd/mock-upstream -name products -listen 127.0.0.1:9002 &
+go run ./cmd/gateflow -config configs/demo.json &
+
 curl -i http://127.0.0.1:8080/healthz
+curl -i http://127.0.0.1:8080/api/users/42
+curl -i "http://127.0.0.1:8080/api/users/search?tag=a&tag=b"
+curl -i -X POST -d "hello" http://127.0.0.1:8080/api/products/new
+curl -i --path-as-is http://127.0.0.1:8080/api/users/../products/1      # 400
+curl -i "http://127.0.0.1:8080/api/users/slow?delay=5s"                  # 504 after 2s
+head -c 100000 /dev/zero | curl -i -X POST --data-binary @- http://127.0.0.1:8080/api/users/upload   # 413
 ```
 
-```text
-HTTP/1.1 200 OK
-Content-Type: application/json
+### What you should see
 
-{"status":"ok"}
-```
+| Request | Result |
+|---|---|
+| `/api/users/42` | `200`, JSON from service `users` with `"path":"/42"` (prefix stripped) |
+| `/api/products/7` | `200`, JSON from service `products` |
+| query string | forwarded exactly as sent (`"query":"tag=a&tag=b&..."`) |
+| `POST` | `"body":"hello"` reaches the upstream |
+| `/nope`, `/api/usersabc` | `404`, no upstream contacted |
+| `/api/users/../products/1` | `400 bad request: dot segment in path` (not redirected, not cleaned) |
+| `?delay=5s` | `504 gateway timeout` after about 2 seconds (`request_timeout` in `demo.json`) |
+| 100 000-byte body | `413 request body too large` (limit in `demo.json` is 65 536) |
+| products stopped | `502 bad gateway` |
+| Ctrl+C on the gateway | in-flight requests finish, then it exits |
 
-`/healthz` reports that the process is alive. It says nothing about upstreams or forwarding
-capability. Unknown paths return `404`; other methods on `/healthz` return `405` (`HEAD` works).
+The mock upstream understands `?delay=<up to 10s>` and `?status=<200-599>`, reports what it
+received (method, escaped path, query, body, and the `X-Forwarded-*` headers GateFlow set) and
+never echoes credentials. It is a demonstration service, not a production microservice.
 
 ## Configuration
 
-Pass a JSON file with `-config`. Every field is optional; defaults are shown in
-[`configs/example.json`](configs/example.json).
+Pass a JSON file with `-config`. Every field is optional. Omit a field to get its default;
+writing `null` is an error. A file with no `upstreams` or `routes` is a health-only gateway.
+See [`configs/example.json`](configs/example.json) (health only) and
+[`configs/demo.json`](configs/demo.json) (two routes).
+
+```json
+{
+  "server":    { "listen_addr": "127.0.0.1:8080" },
+  "proxy":     { "request_timeout": "10s", "max_request_body_bytes": 1048576 },
+  "upstreams": [ { "name": "users", "url": "http://127.0.0.1:9001" } ],
+  "routes":    [ { "path_prefix": "/api/users", "upstream": "users", "strip_prefix": true } ]
+}
+```
+
+**`server`**
 
 | Field | Default | Meaning |
 |---|---|---|
-| `server.listen_addr` | `127.0.0.1:8080` | `host:port`; host is an IP literal, `localhost` or empty |
-| `server.read_header_timeout` | `5s` | Time allowed to read request headers |
-| `server.read_timeout` | `15s` | Time allowed to read the whole request |
-| `server.write_timeout` | `30s` | Time allowed to write the response |
-| `server.idle_timeout` | `1m` | Keep-alive idle limit |
-| `server.shutdown_timeout` | `15s` | Grace period for in-flight requests on shutdown |
+| `listen_addr` | `127.0.0.1:8080` | `host:port`; host is an IP literal, `localhost` or empty |
+| `read_header_timeout` | `5s` | Time allowed to read request headers |
+| `read_timeout` | `15s` | Time allowed to read the whole request, body included |
+| `write_timeout` | `30s` | Time allowed for everything after the headers were read |
+| `idle_timeout` | `1m` | Keep-alive idle limit |
+| `shutdown_timeout` | `15s` | Grace period for in-flight requests on shutdown |
+| `max_header_bytes` | `65536` | Request header limit, 1024 to 1 MiB (`431` when exceeded) |
 
-Field names match case-insensitively, and repeating a field (in any case) is an error, as is
-writing `null`; omit a field to get its default. Durations are strings such as `"500ms"` or `"1m"`. Timeouts must be greater than zero and
-`read_header_timeout` must not exceed `read_timeout`. The default binds to loopback only.
+**`proxy`** (shared by all routes)
+
+| Field | Default | Meaning |
+|---|---|---|
+| `dial_timeout` | `3s` | Connecting to an upstream |
+| `tls_handshake_timeout` | `5s` | TLS handshake with `https` upstreams |
+| `response_header_timeout` | `8s` | Waiting for upstream response headers |
+| `request_timeout` | `10s` | Whole upstream exchange, including streaming the response |
+| `idle_conn_timeout` | `90s` | Idle pooled upstream connections |
+| `max_idle_conns` | `100` | Idle connections kept, all upstreams |
+| `max_idle_conns_per_host` | `16` | Idle connections kept per upstream |
+| `max_conns_per_host` | `128` | Concurrent connections per upstream |
+| `max_request_body_bytes` | `1048576` | Largest accepted request body (maximum 16 MiB) |
+| `max_buffered_body_bytes` | `67108864` | Budget for body buffers across all in-flight requests (must be at least the limit above). Logical accounting of the buffers the gateway allocates, **not** a limit on process memory |
+
+With routes configured, `server.read_timeout + proxy.request_timeout` must be less than
+`server.write_timeout`; otherwise a slow upstream would drop the connection instead of
+producing a `504`, so the configuration is rejected with an explanation.
+
+**`upstreams[]`**: `name` (unique, `A-Za-z0-9._-`, up to 64 characters) and `url`
+(`http://host:port` or `https://host:port`; no credentials, path, query or fragment).
+
+**`routes[]`**: `path_prefix` (starts with `/`, segments of `A-Za-z0-9-._~`, no trailing slash,
+not `/`, not under `/healthz` or `/_gateflow`), `upstream` (a name above) and `strip_prefix`
+(default `false`).
+
+Durations are strings such as `"500ms"` or `"1m"`.
+
+## Behaviour to know about
+
+- `/healthz` reports that the process is alive; it says nothing about upstreams. Unknown paths
+  return `404`; other methods on `/healthz` return `405` (`HEAD` works).
+- Request bodies are read completely (up to the limit) before anything is sent upstream, so an
+  oversized request never causes an upstream side effect. There are no streaming uploads. Each
+  body gets one buffer of exactly the reserved size (the declared length, or the full limit for
+  chunked bodies) that stays charged to `max_buffered_body_bytes` until the request ends; when
+  the budget is full the gateway answers `503`. This budget does not bound the gateway's total
+  heap or RSS.
+- **Request trailers are not supported**: a request with a `Trailer` header, or carrying trailers
+  after a chunked body, gets `400` instead of having them dropped or forwarded.
+- Paths are percent-decoded once and rejected with `400` (never cleaned, never redirected) if
+  they contain `.` or `..` segments, empty segments, encoded or raw `/` and `\`, `;` (also
+  encoded), control characters, invalid UTF-8, raw non-ASCII bytes, malformed escapes, or
+  **nested encodings** such as `%252f`. Encoded Unicode (`%E2%82%AC`) and a literal percent
+  (`100%25`) are fine. This reduces, but cannot eliminate, differences between the gateway and
+  an upstream framework's path handling; see ARCHITECTURE.md section 2.3.
+- Go's HTTP transport can transparently retry an idempotent request on a connection the upstream
+  had already closed. GateFlow itself never retries.
+- Failures are logged as `upstream request failed` / `response copy failed` with a `class`
+  (`timeout`, `connect`, `tls`, `malformed_response`, `connection_closed`, `upstream`), the route,
+  the upstream name, a standard method and the status. Raw error text, paths, query strings and
+  headers are not logged.
+- Limitations are listed in [ARCHITECTURE.md](ARCHITECTURE.md) section 13.
 
 ## Test
 
 ```sh
-gofmt -l .          # must print nothing
+gofmt -l .           # must print nothing
 go vet ./...
 go test ./...
 go test -race ./...  # requires cgo and a compatible C compiler; CI runs it on Linux

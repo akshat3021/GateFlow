@@ -1,7 +1,8 @@
 # GateFlow architecture
 
 Sections marked **[Implemented]** exist and are tested. Sections marked **[Planned]** are design
-contracts only; no code for them exists and nothing in the configuration accepts them yet.
+contracts only; no code for them exists and nothing in the configuration accepts them yet. Status
+by phase is in section 12; limitations of what exists today are in section 13.
 
 ## 1. System boundaries [Implemented + Planned]
 
@@ -20,95 +21,338 @@ upstreams, and anything requiring a database.
 GateFlow is not described as distributed, production-ready or high-performance. Those words need
 recorded evidence (multi-instance tests, load benchmarks).
 
-## 2. Implemented architecture (Phase 0) [Implemented]
+## 2. Implemented architecture (Phases 0-1) [Implemented]
 
 ```text
 cmd/gateflow        entry point: flags, wiring, signal handling
-internal/config     JSON loading, defaults, validation
-internal/server     http.Server, /healthz, bounded graceful shutdown
+cmd/mock-upstream   demonstration upstream (not part of the gateway)
+internal/config     JSON loading, defaults, validation, upstream URL rules
+internal/server     http.Server, timeouts, bounded graceful shutdown
+internal/gateway    request-target validation, routing, body policy, ReverseProxy
 ```
 
-- `main` loads and validates config **before** binding a socket, then listens, then hands the
-  listener and a signal-aware context to `server.Serve`.
-- `server.Serve` runs `http.Server.Serve` in one goroutine and blocks on either a listener error
-  or context cancellation. Shutdown has five distinct stages, and only some are guarantees:
+`main` loads and validates config, builds the gateway (no sockets), then listens, then hands the
+listener and a signal-aware context to `server.Serve`; after `Serve` returns it calls
+`gateway.Close`. Invalid configuration therefore never opens a port. There is no global mutable
+state; the gateway's route table, transport and proxies are built once and are read-only.
 
-  | Stage | What happens | Guaranteed? |
-  |---|---|---|
-  | Listener shutdown | `Shutdown` closes the listener first; new connections are refused | Yes |
-  | Graceful draining | Idle connections are closed; active requests may finish until `shutdown_timeout` | Best effort, bounded by the deadline |
-  | Forced connection closure | At the deadline `Close` closes every remaining connection immediately | Yes, for connections |
-  | Cooperative request-context cancellation | Closing a connection cancels that request's `context` | Only stops code that watches `r.Context()` |
-  | Joining background goroutines | `Serve` waits for the one goroutine it started | Only for goroutines the gateway owns |
+### 2.1 Request lifecycle
 
-  Go cannot kill a goroutine, and `net/http` does not wait for handler goroutines. A handler that
-  ignores its request context keeps running after its connection is closed and after `Serve` has
-  returned (a test demonstrates this). Phase 1 proxy code must therefore derive every upstream call
-  from `r.Context()`, and future gateway-owned goroutines (health checkers and similar) must be
-  joined by their owner before `Serve` returns.
-- `Serve` returns `nil` only when the listener stopped because of the shutdown and in-flight
-  requests drained before the deadline. A missed deadline, or a listener failure that races with
-  cancellation, is returned as an error and never reported as a clean stop.
-- Routing uses `http.ServeMux` method patterns: `GET /healthz`. The mux supplies `404` and
-  `405` + `Allow`. `/healthz` is liveness only.
-- There is no global mutable state and no background worker.
+```text
+net/http parses the request
+  -> gateway.ServeHTTP
+     1. origin-form check: CONNECT, absolute-form and "*" targets      -> 400
+     2. request-target validation (path and query)                      -> 400
+     3. reserved paths: /healthz (GET/HEAD) answered; /_gateflow/* 404
+     4. route match (longest whole-segment prefix)                      -> 404, no upstream contact
+     5. protocol-upgrade check                                          -> 501
+     6. body policy: 413 / 503 / 408 / 400 before any upstream contact
+     7. request deadline (proxy.request_timeout)
+     8. ReverseProxy.Rewrite -> shared Transport -> the route's fixed upstream
+     9. response streamed back; failures before the first byte -> 502 / 504
+```
+
+`gateway.ServeHTTP` does its own dispatch instead of using `http.ServeMux` on purpose. The mux
+answers unclean paths (`//`, `.`, `..`) with a `301` redirect to the cleaned path, which is exactly
+the silent normalization the gateway must not do. Rejected requests get `400`; no redirect is ever
+issued, and no upstream is contacted.
+
+### 2.2 Routing semantics
+
+- **Match unit**: whole path segments, compared after percent-decoding each segment exactly once.
+  `/api/users` matches `/api/users`, `/api/users/` and `/api/users/42`, never `/api/usersabc`.
+  `%75` is `u`, so `/api/%75sers/1` also matches (it is the same path under RFC 3986).
+- **Case**: matching is case-sensitive.
+- **Overlap**: longest prefix wins. The route list is sorted once at startup (segment count
+  descending, then prefix text), so the result never depends on configuration order. Duplicate
+  prefixes are rejected at load. Prefix matching is a linear scan over the sorted routes, and it
+  is cheap: it stops at the first match and compares at most the segments of each route, so it
+  costs at most R x min(S, longest route) segment comparisons (R routes, S request segments),
+  and allocates nothing. It does not dominate the cost of a request, because **path parsing does
+  allocation and work proportional to the path**: validating and decoding the request target
+  takes O(L) time for a path of L bytes and allocates O(L) space, namely the raw and decoded
+  segment slices and strings (O(S) slice headers plus O(L) bytes). No trie is used because R is
+  small and a scan is easier to verify.
+- **No match**: `404` from the gateway; there is no default upstream and no root catch-all route
+  (a `/` prefix is rejected at load).
+- **Reserved**: `/healthz` and everything under `/_gateflow` belong to the gateway. Config
+  validation rejects routes that equal or sit under either. `/healthz/x` is a 404, never proxied.
+- **Prefix stripping**: off by default. With `strip_prefix: true` the matched segments are removed
+  and the upstream path starts with `/`: `/api/users` -> `/`, `/api/users/42` -> `/42`.
+- **Query**: forwarded byte for byte (order, repeated keys, percent-encoding, a trailing `?`).
+- **Upstream base paths** are not supported; upstream URLs are origins (`http://host:port`).
+
+### 2.3 Request-target validation (RawPath and escaped paths)
+
+The gateway validates `r.RequestURI`, the bytes the client actually sent, not Go's parsed
+`r.URL.Path`, and forwards those same bytes. For the upstream it sets `URL.Path` to the decoded path
+and `URL.RawPath` to the client's raw path, so `URL.EscapedPath()` returns the original encoding.
+Valid escapes such as `%20`, `%C3%A9`, `%E2%82%AC` and `%25` arrive unchanged.
+
+Each path segment is percent-decoded **exactly once**, then checked. A request is rejected with
+`400` (never cleaned, never forwarded) when:
+
+| Check | Rejected input | Why |
+|---|---|---|
+| Raw characters | raw `\`, `;`, space, `#`, `\|`, `[`, `]`, non-ASCII bytes, malformed escapes (`%zz`, `%2`, lone `%`) | Must be percent-encoded to be unambiguous |
+| Empty segments | `//`, `/a//b`, `/a//` | Some servers merge slashes, others do not |
+| Dot segments, also encoded | `.` / `..`, `%2e`, `%2E%2e`, `.%2e` | Resolved differently by different parties |
+| Encoded delimiters after decoding | `%2f`, `%5c` (separators), `%3b` (`;`) | The same characters are rejected whether raw or encoded |
+| Invalid UTF-8 after decoding | `%FF`, `%80`, truncated `%E2%82`, surrogates, overlong `%C0%AF` / `%C1%9C` / `%E0%80%AF` | Overlong forms are classic encodings of `/` and `\`; decoders disagree on what to do with invalid bytes |
+| Control characters after decoding | C0, DEL and C1 (`%00`, `%0a`, `%7f`, `%C2%85`) | Injection and truncation |
+| Nested percent-encoding | any decoded segment that still contains a well-formed `%XX` (`%252f`, `%255c`, `%252e%252e`, `%25252f`, `%2541`, `%25%32%66`) | A second decoder would turn it into a separator, a dot segment or another prohibited character; rejecting every remaining escape covers any nesting depth |
+
+**Literal percent signs stay supported** when the decoded text does not form an escape:
+`100%25` (decodes to `100%`), `%25`, `50%25off` are accepted and forwarded as sent. `50%25ab` and
+`%2541` are rejected, because their decoded form (`50%ab`, `%41`) is itself a valid escape. A
+legitimate value that looks like an escape after one decode therefore cannot be sent in a path
+segment; it must be sent in the query or a body.
+
+Accepted by design: encoded Unicode (`%E2%82%AC`, `%F0%9F%98%80`, CJK), and encoded `?` and `#`
+(`a%3Fb%23c`), which are ordinary data once encoded. Route matching sees only the decoded,
+checked segments, so `/api/%75sers/1` matches `/api/users` (same path under RFC 3986) while
+`/api/%2575sers/1` is a `400` rather than a second-decode match.
+
+Queries are opaque: they are not decoded, and are rejected only for `;`, malformed escapes, control
+or non-ASCII bytes and `#`, which are the inputs on which `ReverseProxy` would silently drop or
+re-encode (and reorder) a query. A well-formed query is forwarded byte for byte.
+
+**Residual differences.** This policy narrows how far the gateway and an upstream can disagree
+about a path; it does not remove every difference, and nothing here is a promise about how a
+particular upstream framework behaves. Not covered:
+
+- Unicode normalization: an upstream that applies NFKC or similar could map a valid, accepted
+  character such as U+FF0F (fullwidth solidus) to `/`, and an upstream that case-folds may treat
+  `/API` and `/api` alike while the gateway's routing is case-sensitive.
+- File-system semantics: Windows-style trailing dot or space stripping (`...`, `a.`), reserved
+  device names, and Unicode-aware file systems are accepted by the gateway as ordinary segments.
+- Frameworks that decode before splitting the query (`%3F`, `%23` becoming query or fragment
+  delimiters) or that decode `+` in paths.
+- Trailing-slash and empty-final-segment handling (`/a` versus `/a/`), which differ between
+  frameworks; the gateway forwards both exactly as received.
+- Upstreams that decode more than once for other reasons; the gateway only rejects the nested
+  encodings it can see in the decoded segment.
+- Anything an upstream does with the *query* string.
+
+Operators should treat upstream path handling as a separate security boundary and keep upstreams
+reachable only through the gateway.
+
+### 2.4 ReverseProxy and the `Rewrite` decisions
+
+One `httputil.ReverseProxy` exists per route, all sharing one `http.Transport`. Only `Rewrite` is
+used, never `Director`. Facts verified in the Go source:
+
+- With `Rewrite`, Go removes hop-by-hop headers (including those named by `Connection`) before
+  calling it, and strips only `Forwarded` and `X-Forwarded-For/Host/Proto`. It does **not** add
+  `X-Forwarded-For`, and it passes other `X-Forwarded-*` headers and `X-Real-IP` through.
+- `Rewrite` here: sets scheme and host from the route's upstream (never from the request); sets
+  `Out.Host` to the upstream host so the upstream sees its own name; sets the path and query as in
+  2.2/2.3; removes every `Forwarded`, `X-Real-IP` and `X-Forwarded-*` header, comparing names with
+  `_` read as `-` (frameworks treat `X_Forwarded_For` as `X-Forwarded-For`); removes `Expect` (the
+  body is already read); then sets `X-Forwarded-For` to the TCP peer IP and `X-Forwarded-Proto` to
+  `http` or `https`. `X-Forwarded-Host` and `Forwarded` are not generated, because the only
+  source for them is the client-controlled `Host` header.
+- Credentials (`Authorization`, `Cookie`) are ordinary end-to-end headers and are forwarded; they
+  are never logged.
+- Upstream redirects are not followed. A `3xx` and its `Location` reach the client unchanged, so a
+  `Location` that names an internal address is not rewritten.
+- Responses are streamed; upstream `4xx`/`5xx` are forwarded as is.
+
+### 2.5 Transport reuse, limits and automatic retries
+
+One `http.Transport` is built at startup. It sets: dial timeout, TLS handshake timeout, response
+header timeout, idle connection timeout, `MaxIdleConns`, `MaxIdleConnsPerHost`, `MaxConnsPerHost`,
+`MaxResponseHeaderBytes` (256 KiB, constant). It has `Proxy` unset (environment proxy variables
+are ignored), `ForceAttemptHTTP2` off (upstream traffic is HTTP/1.1), `DisableCompression` on
+(the gateway neither adds `Accept-Encoding` nor decodes bodies), and TLS 1.2 minimum with normal
+certificate verification (there is no option to skip it). `Gateway.Close` calls
+`CloseIdleConnections`; in-flight requests end through their own contexts.
+
+GateFlow adds no application-level retries. Go's transport has its own behaviour, so it is **not**
+true that every request is transmitted exactly once: on a *reused* idle connection that the
+upstream had already closed, the transport transparently retries when nothing had been written, or
+when the request is idempotent (GET, HEAD, OPTIONS, TRACE, or has an `Idempotency-Key` header) and
+the connection failed before any response byte, provided the request has no body or a replayable
+one. The gateway sets no `GetBody`, so requests carrying a body are not replayed. An idempotent
+request can therefore, rarely, reach an upstream twice.
+
+### 2.6 Timeout model
+
+| Setting | Covers |
+|---|---|
+| `server.read_header_timeout` | reading request headers |
+| `server.read_timeout` | reading the whole request including the body; bounds a slow-body client (gateway answers `408`) |
+| `proxy.dial_timeout`, `proxy.tls_handshake_timeout` | connection setup to the upstream |
+| `proxy.response_header_timeout` | waiting for upstream response headers after the request was sent |
+| `proxy.request_timeout` | the whole upstream exchange (dial, write, headers **and streaming the response body**), derived from `r.Context()`; starts after the request body is buffered |
+| `server.write_timeout` | net/http's deadline for everything after the headers were read: body read + upstream exchange + writing the response |
+
+Because the write deadline spans the upstream exchange, a `504` can only be delivered if
+`read_timeout + request_timeout < write_timeout`. Config validation enforces this whenever routes
+are configured (health-only configs are exempt, so Phase 0 files keep working). When
+`request_timeout` expires after response bytes were sent, the status cannot change: the gateway
+aborts the connection and the client sees a truncated response. `request_timeout` is also the
+longest a download can take.
+
+### 2.7 Request-body policy
+
+Bodies are **buffered in memory before anything is sent upstream**. This is a deliberate Phase 1
+trade-off: an oversized body gets `413` with no upstream side effect, at the cost of latency and
+memory, and without streaming uploads.
+
+- `Content-Length` above `proxy.max_request_body_bytes` (default 1 MiB, hard ceiling 16 MiB):
+  `413` immediately, before the body is read.
+- Chunked or unknown length: read directly into the reserved buffer through `http.MaxBytesReader`; exceeding the limit gives `413`. A genuine EOF terminates an unknown-length body; underlying truncation or framing errors are not treated as successful EOF. The final regression tests for this distinction await execution on a compatible Go toolchain.
+- Truncated or stalled bodies: `400` or `408`; nothing is forwarded.
+- Accepted bodies are sent upstream with a plain `Content-Length`, never chunked.
+- **Request trailers are not supported and are rejected with `400`.** The body is re-sent with a
+  fixed `Content-Length`, which cannot carry trailers, so they could only be dropped silently or
+  forwarded. Forwarding is unsafe because some frameworks merge trailers into headers, which
+  would let a client smuggle `X-Forwarded-For` or `X-Real-IP` past the header scrub; dropping
+  would hide data the client meant to send. A request is refused if it has a `Trailer` header
+  (declared trailers, with or without a body) or if any trailer is present once a chunked body
+  has been read (Go merges undeclared trailers into `r.Trailer` as well). As defence in depth the
+  outbound request's `Trailer` is also cleared. Upstream **response** trailers are handled by
+  `ReverseProxy` as usual; GateFlow neither modifies nor tests that.
+
+**Body-buffer budget (logical accounting, not a heap bound).** Each buffered body is allocated
+once, at exactly the size reserved from the budget: the declared `Content-Length`, or the full
+`max_request_body_bytes` when the length is unknown (chunked). There is no growth and no second
+buffer, so the bytes charged equal the capacity allocated, and the reservation stays charged until
+the request finishes, success, error or cancellation alike. If the reservation does not fit in
+`proxy.max_buffered_body_bytes` (default 64 MiB) the request gets `503` with `Retry-After: 1`;
+this is a real capacity condition, not an upstream-health judgement. Requests without a body use
+no budget.
+
+What the budget does **not** bound: the process heap or RSS. It does not count per-request
+overhead (headers, request structures, the `MaxBytesReader` and a one-byte probe), connection
+buffers, upstream response buffering, other goroutines, or memory that was released but not yet
+garbage-collected (a buffer is released when the handler returns, which can precede its
+collection, and the transport may touch the body briefly after an early upstream response). An
+unknown-length body always costs a full `max_request_body_bytes` reservation and allocation, even
+if the body is tiny; with the defaults that is at most 64 chunked requests in flight. If streaming
+were chosen instead, the upstream could receive partial data before an overflow was noticed;
+GateFlow does not do that.
+
+### 2.8 Failure mapping
+
+| Situation | Response |
+|---|---|
+| Malformed or unsafe request target, proxy request form | `400` |
+| No matching route, reserved path | `404`, no upstream contact |
+| Body over limit | `413` |
+| Body stalled past the server read timeout | `408` |
+| Body buffer budget exhausted | `503` + `Retry-After` |
+| Protocol upgrade requested (WebSocket, h2c) | `501` |
+| Upstream refused or dropped the connection, bad TLS, bad response head | `502` |
+| Upstream or dial/TLS/header timeout, or `request_timeout` expired | `504` |
+| Client went away or connection force-closed | no response; request context cancelled; upstream request cancelled |
+| Upstream answered with any status | forwarded unchanged |
+| Failure after the first response byte | connection aborted; status not replaced |
+
+**Error and log confidentiality.** Gateway-generated bodies are fixed phrases that contain no
+upstream address, error text or request data. Raw transport error strings are **never logged
+or returned**, because they can contain upstream-controlled bytes (a malformed status line is
+quoted back inside the error) as well as addresses. Each failure is mapped to one fixed class
+and the log line carries only controlled metadata:
+
+| Field | Source |
+|---|---|
+| `route`, `upstream` | validated configuration (restricted character sets) |
+| `method` | the request method if it is a standard one, otherwise `OTHER` (client-controlled) |
+| `status` | the status the gateway sent, or the committed upstream status for copy failures |
+| `class` | `timeout`, `connect`, `tls`, `malformed_response`, `connection_closed`, `upstream` |
+
+Messages: `upstream request failed` (before the first response byte), `response copy failed`
+(after the status was committed, so the connection is aborted; the body is wrapped so these are
+logged too), `client canceled request` / `client canceled response`. Classification may inspect
+the error text to choose a class but never emits it. `ReverseProxy.ErrorLog` is set to
+`io.Discard` because its messages embed raw error text. Paths, query strings and headers
+(credentials, cookies, `Authorization`) are never logged.
+
+Limits of this guarantee: the classes are heuristic (a few use substring matching, so upstream
+bytes can influence *which* class is chosen, never the text logged); the standard `net/http.Server`
+error log still reports its own server-side messages (for example malformed *client* requests)
+through the structured logger; and operators who log at the proxy or OS level see whatever those
+layers record.
+
+### 2.9 Shutdown
+
+`server.Serve` runs `http.Server.Serve` in one goroutine and blocks on either a listener error or
+context cancellation. Shutdown has five distinct stages, and only some are guarantees:
+
+| Stage | What happens | Guaranteed? |
+|---|---|---|
+| Listener shutdown | `Shutdown` closes the listener first; new connections are refused | Yes |
+| Graceful draining | Idle connections are closed; active requests may finish until `shutdown_timeout` | Best effort, bounded by the deadline |
+| Forced connection closure | At the deadline `Close` closes every remaining connection immediately | Yes, for connections |
+| Cooperative request-context cancellation | Closing a connection cancels that request's `context`, which cancels the upstream request | Only stops code that watches `r.Context()`; the proxy does |
+| Joining background goroutines | `Serve` waits for the one goroutine it started | Only for goroutines the gateway owns |
+
+Go cannot kill a goroutine, and `net/http` does not wait for handler goroutines. Proxy work is
+derived from `r.Context()`, so a forced close cancels in-flight upstream requests (a test
+demonstrates this). `Serve` returns `nil` only when the listener stopped because of the shutdown
+and in-flight requests drained before the deadline; a missed deadline, or a listener failure that
+races with cancellation, is returned as an error. Future gateway-owned goroutines (health
+checkers) must be joined by their owner before `Serve` returns.
 
 ## 3. Configuration policy [Implemented]
 
-- Format: JSON, via `encoding/json` with `DisallowUnknownFields`.
-- All fields optional with documented defaults; present fields are validated. Zero or negative
-  timeouts are rejected because `net/http` treats zero as "no timeout".
+- Format: JSON, via `encoding/json` with `DisallowUnknownFields`, plus a token-walk pass.
+- Every field is optional with a documented default; present fields are validated. Absent
+  `upstreams` and `routes` mean no proxying (health endpoint only): Phase 0 files still work.
 - Durations are Go duration strings (`"5s"`). Numbers are rejected to avoid unit ambiguity.
 - Rejected: malformed JSON, unknown fields, trailing JSON values or garbage, any JSON `null`
-  (an omitted field takes its default; an explicit `null` is an error, not a request for the
-  default), repeated object keys including a repeated `server` object, files over 1 MiB, invalid
-  `host:port`, hostnames other than `localhost`/IP literals (no DNS at
-  validation time), `read_header_timeout > read_timeout`.
+  (omit a field to get its default), repeated object keys including inside array elements, files
+  over 1 MiB, invalid `host:port`, hostnames other than `localhost`/IP literals in `listen_addr`
+  (no DNS at validation time), `read_header_timeout > read_timeout`.
 - Field names match case-insensitively (`encoding/json` behaviour), so `LISTEN_ADDR` is the same
-  field as `listen_addr`. Repeated-key detection uses the same case-insensitive comparison, so an
-  alias cannot hide a repeat.
-- Validation problems are reported together. Invalid configuration fails before any listener opens.
+  field as `listen_addr`. Repeated-key detection uses the same case-insensitive comparison.
+- Routing rules: upstream names are unique, 1-64 characters from `A-Za-z0-9._-`; upstream URLs
+  are `http` or `https` origins with no credentials, fragment, query string or base path (errors
+  never echo the URL, so a mistyped password cannot reach logs); route prefixes are unique,
+  start with `/`, use only `A-Za-z0-9-._~` segments, have no empty, dot or percent-encoded
+  segments, are not `/`, and do not equal or sit under `/healthz` or `/_gateflow`; every route
+  names an existing upstream.
+- Numeric limits are range-checked (see README), `max_idle_conns_per_host` may not exceed
+  `max_idle_conns` or `max_conns_per_host`, `max_buffered_body_bytes >= max_request_body_bytes`,
+  and with routes present `read_timeout + request_timeout < write_timeout`. The last rule is
+  evaluated as `request_timeout >= write_timeout - read_timeout` on already-positive values, so it
+  cannot overflow `int64`; a sum-based check would wrap negative for durations near the maximum
+  and wrongly accept them (boundary tests cover this).
+- All problems are reported together with their JSON path (`routes[1].upstream: ...`). Invalid
+  configuration fails before any listener opens.
 - Default bind address is loopback.
 
-Future routing and upstream settings will be added only in the phase that implements them.
-Sketch (not accepted today): `routes[]` with `path_prefix`, `upstream_pool`, optional
-`strip_prefix`; `upstreams[]` with fixed `url`s; `rate_limit`, `auth`, `circuit_breaker` blocks.
+Phase 1 schema deviates from the illustrative contract in one respect: proxy limits live in a
+separate top-level `proxy` block (they are shared by all routes, not listener settings), and
+`max_header_bytes` is in `server`. Names `upstreams[].name/url` and
+`routes[].path_prefix/upstream/strip_prefix` are as proposed.
 
-## 4. Request lifecycle [Planned]
+## 4. Remaining request lifecycle [Planned]
+
+The implemented lifecycle is in section 2.1. Later phases insert into it:
 
 ```text
-reception → validation → route match → authentication → rate limiting
-  → eligible upstream selection + reservation → reverse proxy
-  → completion accounting → metrics + logging
+... route match -> authentication -> rate limiting
+  -> eligible upstream selection + reservation -> reverse proxy
+  -> completion accounting -> metrics + logging
 ```
 
-1. **Reception**: `http.Server` with explicit timeouts and a bounded header size.
-2. **Validation**: reject malformed requests, over-size bodies (`http.MaxBytesReader`), invalid
-   `Host`, dot-segments and encoded separators in paths.
-3. **Route match**: see section 5.
-4. **Authentication**: API key checked with constant-time comparison; failures never reveal
-   whether a key exists.
-5. **Rate limiting**: per-identity token bucket (section 8).
-6. **Selection and reservation**: balancer picks an eligible upstream and increments its
-   in-flight counter in one atomic step (section 6).
-7. **Proxy**: `httputil.ReverseProxy` using `Rewrite` (never the legacy `Director`).
-8. **Completion accounting**: a single `defer` releases the reservation and records the outcome,
-   whatever the exit path.
-9. **Metrics and logging**: bounded-cardinality labels; secrets redacted.
+1. **Authentication** (Phase 3): API key checked with constant-time comparison; failures never
+   reveal whether a key exists.
+2. **Rate limiting** (Phase 3): per-identity token bucket (section 8).
+3. **Selection and reservation** (Phase 2): balancer picks an eligible upstream and increments
+   its in-flight counter in one atomic step (section 6). Today each route has exactly one fixed
+   upstream and there is no eligibility concept, which is why no `503` for "no upstream" exists.
+4. **Completion accounting** (Phase 2/4): a single `defer` releases the reservation and records
+   the outcome, whatever the exit path.
+5. **Metrics and logging** (Phase 4): bounded-cardinality labels; secrets redacted.
 
-## 5. Routing semantics (must be fixed before Phase 1 code) [Planned]
+## 5. Routing evolution [Planned]
 
-- **Matching**: on the cleaned request path, by whole path segments. Prefix `/api` matches `/api`
-  and `/api/x`, never `/apix`. Prefixes start with `/` and have no trailing slash (except root).
-- **Overlap**: longest matching prefix wins. Two routes with identical prefixes are a
-  configuration error. There is no implicit ordering and no regex.
-- **Query strings**: forwarded unchanged.
-- **Path rewriting**: off by default (path forwarded as received). `strip_prefix: true` removes
-  the matched prefix and guarantees the upstream path starts with `/`. No other rewriting.
-- **Reserved paths**: `/healthz` and everything under `/_gateflow/` belong to the gateway. Routes
-  that equal or shadow them are rejected at config load.
-- **No match**: `404` from the gateway; never forwarded to a default upstream.
-- **Method filtering**: optional per route; unsupported method gives `405`.
+Per-route method filtering (`405` for unsupported methods), a root catch-all route and upstream
+base paths were deferred from Phase 1 and need explicit approval and their own tests.
 
 ## 6. Concurrency ownership [Planned]
 
@@ -145,32 +389,54 @@ entries. Client IP comes from the TCP peer unless the peer is a configured trust
 (section 9). Redis-backed shared limiting is an optional capability of Phase 5; the gateway must run
 fully without Redis.
 
-## 9. Security model [Planned unless noted]
+## 9. Security model
 
-- **Open proxy / SSRF**: upstream URLs come only from operator configuration and are validated at
-  load. Request data (path, query, headers) never selects a destination host. [Principle applies
-  from Phase 1 onward.]
-- **Forwarded headers**: strip inbound `Forwarded`, `X-Forwarded-*` and `X-Real-IP` unless the
-  peer is a trusted proxy; set fresh values from the TCP peer. Remove hop-by-hop headers (the
-  default `ReverseProxy` behaviour, verified by tests).
-- **Request limits**: bounded header size, body size cap per route, and timeouts at every stage.
-- **Secrets**: API keys stored hashed in configuration; never logged; redacted in any dump. No
-  credentials in example files. [No secrets exist in Phase 0.]
-- **Admin surface**: reserved prefix only, loopback-bound by default, not exposed through routes.
+**Implemented (Phase 1):**
+
+- **Open proxy / SSRF**: upstream URLs come only from operator configuration, are validated at
+  load, and are fixed per route. Nothing in a request (path, query, headers, `Host`, absolute-form
+  target) selects a scheme, host or port. `CONNECT`, absolute-form and asterisk-form targets are
+  rejected, and protocol upgrades are refused. Trusted-operator boundary: anyone who can edit the
+  configuration can point the gateway at any address, including private and loopback ones, which
+  is legitimate for an internal gateway. This does **not** prevent every form of SSRF: DNS names
+  are resolved at each dial (whoever controls that DNS can change the target), redirects from an
+  upstream are returned to the client (they could reveal internal addresses) and the gateway
+  applies no allow or deny list to resolved IPs.
+- **Forwarded headers**: client-supplied `Forwarded`, every `X-Forwarded-*`, `X-Real-IP` (and
+  their underscore spellings) are removed; `X-Forwarded-For` and `X-Forwarded-Proto` are generated
+  from the TCP connection. No trusted-proxy mode exists yet, so behind another proxy the gateway
+  reports that proxy's address. Other vendor identity headers (`X-Client-IP`, `True-Client-IP`,
+  `CF-Connecting-IP`, ...) are not touched and must not be trusted by upstreams.
+- **Hop-by-hop headers**: removed in both directions, including those named by `Connection`.
+- **Request limits**: bounded header size (`431` from net/http), bounded body size with a
+  logical body-buffer budget (not a heap bound, see 2.7), timeouts at every stage, bounded
+  upstream response headers, request trailers refused.
+- **Path safety**: section 2.3. It narrows gateway/upstream disagreement; it does not prove that
+  every upstream reads a path the same way (see "Residual differences").
+- **Error and log safety**: section 2.8; no raw transport error text is logged or returned.
 - **Health output**: static body, no host or config data. [Implemented]
-- **Loopback default bind**. [Implemented]
+- **Loopback default bind**; the demo mock upstream also binds to loopback. [Implemented]
 
-## 10. Failure handling [Planned unless noted]
+**Planned:**
 
-- **Timeouts and cancellation**: every outbound call uses a context derived from the inbound
-  request, so client disconnects cancel upstream work. The transport sets dial, TLS-handshake,
-  response-header and idle timeouts. Server timeouts are [Implemented].
+- **Secrets**: API keys stored hashed in configuration; never logged; redacted in any dump. No
+  credentials in example files.
+- **Admin surface**: reserved prefix only, loopback-bound by default, not exposed through routes.
+- **Trusted proxies**: an explicit list of peers whose forwarding headers may be honoured.
+
+## 10. Failure handling
+
+Implemented (details in sections 2.4-2.9): context propagation so client disconnects and forced
+closes cancel upstream work; explicit transport and request timeouts; no application retries;
+one shared transport with bounded pools; `502`/`504`/`413`/`408` mapping with fixed bodies.
+
+Planned:
+
 - **Retries**: none by default. Any future policy must account for method safety/idempotency,
-  replayable bodies, remaining deadline and whether response bytes were already sent.
-- **Connection reuse**: one shared `http.Transport` per gateway with bounded idle connections per
-  host; response bodies are always drained or closed.
-- **Upstream errors**: `502` for connection failures, `504` for timeouts, `503` when no upstream is
-  eligible or a breaker is open. Upstream error detail is logged, not returned.
+  replayable bodies, remaining deadline and whether response bytes were already sent, and must
+  be documented against Go's own transport retries (section 2.5).
+- **`503`** when no upstream is eligible or a breaker is open (Phases 2-3). Phase 1 returns `503`
+  only for exhausted body-buffer capacity.
 - **Graceful shutdown**: stop accepting, drain in-flight requests until `shutdown_timeout`, force
   close the remaining connections, rely on request-context cancellation to stop handlers and
   upstream calls, join gateway-owned goroutines (health checkers), then exit. Stages and their
@@ -185,12 +451,21 @@ fully without Redis.
 | `ReverseProxy.Rewrite` over `Director` | Safer header handling (`Director` lets inbound `X-Forwarded-*` through unless removed) | Requires Go 1.20+ (satisfied) |
 | JSON config | No dependency, strict decoding built in | No comments; less pleasant to hand-edit than YAML/TOML |
 | Duration strings | Unambiguous units | Slightly more verbose |
-| `http.ServeMux` method patterns for Phase 0 | Correct 404/405 for free | Default error bodies are plain text, not JSON |
+| Own dispatch instead of `http.ServeMux` (Phase 1) | The mux redirects unclean paths; the gateway must reject them | `/healthz` method handling, 404 and 405 are written by hand (bodies stay plain text, matching Phase 0) |
+| Buffer request bodies before proxying, one exact-size allocation per body | `413` with no upstream side effect; charged bytes equal allocated capacity | Latency and memory; a chunked request always costs the full limit; the budget is logical accounting, not a heap bound; no streaming uploads |
+| Reject request trailers | Cannot be re-sent with a fixed `Content-Length`; forwarding invites header smuggling, dropping hides data | Clients that send trailers get `400` |
+| Log only a fixed class, never error text | Upstream-controlled bytes cannot reach logs | Less diagnostic detail; the upstream name and class identify the failing hop |
+| Reject (not normalize) ambiguous paths and queries | The gateway never forwards a path it had to repair, and removes the best-known sources of gateway/upstream disagreement | Residual differences remain (2.3); some legitimate but unusual URLs (`;`, nested escapes, invalid UTF-8) get `400` |
+| Match on decoded segments, forward raw bytes | `%75sers` and `users` are one path to gateway and upstream | The raw prefix text need not equal the configured prefix |
+| Replace, never trust, forwarding headers; no `X-Forwarded-Host` | Client-controlled values never reach upstreams as identity | Behind another proxy the real client IP is lost until trusted-proxy support exists |
+| One shared transport, `Proxy` unset, compression untouched | Pool reuse, no surprise proxies, transparent bodies | No HTTP/2 to upstreams |
+| Configured upstream host as outbound `Host` | Virtual hosts and TLS SNI follow the route, not the client | Upstreams cannot see the client's `Host` |
+| `501` for upgrade requests | They are valid but unsupported; `400` would blame the client | Not a status the brief listed; documented here |
 | Config-validation tied to IP literals | Deterministic, no DNS at load | Operators cannot bind by hostname |
 | In-memory rate limiting first | Simple, no infrastructure | Limits are per process only |
 | Module path `github.com/akshat3021/GateFlow` | Matches the owner's repository, so `go install` and imports work once pushed | Module paths are case-sensitive; imports must keep the capitalisation |
 | Reject `null` and repeated keys with a token-walk pass over the already-validated JSON | `encoding/json` silently keeps defaults for `null` and the last value for repeats; the pass is about 40 lines and needs no dependency | Document is scanned twice (it is capped at 1 MiB) |
-| No access logging in Phase 0 | Not required; avoids deciding log fields before routing exists | No per-request logs yet |
+| No access logging yet | Full request logging and metrics are Phase 4 | Only failures and cancellations are logged |
 
 ## 12. Phase roadmap
 
@@ -199,8 +474,8 @@ supervisor authorization.
 
 | Phase | Scope | Status |
 |---|---|---|
-| 0 | Architecture, requirements, repository foundation and development environment | Implemented; corrections applied; awaiting final approval |
-| 1 | Core HTTP reverse proxy, routing and mock upstream services | Not started |
+| 0 | Architecture, requirements, repository foundation and development environment | Approved; owner pushed it to GitHub (owner-reported CI #1 success) |
+| 1 | Core HTTP reverse proxy, routing and mock upstream services | Implemented; final body-reader correction awaiting Windows and CI verification |
 | 2 | Concurrent load balancing and upstream health management | Not started |
 | 3 | Authentication, rate limiting, circuit breakers and reliability policies | Not started |
 | 4 | Metrics, logging and monitoring dashboard | Not started |
@@ -209,3 +484,21 @@ supervisor authorization.
 | 7 | Resume integration and interview preparation | Not started |
 
 Each phase needs explicit authorization after supervisor review.
+
+## 13. Known limitations (Phase 1)
+
+- One fixed upstream per route: no load balancing, health checking, failover or retries.
+- No root catch-all route, no per-route method filtering, no upstream base paths.
+- Request bodies are buffered (default limit 1 MiB); there are no streaming uploads. Response
+  bodies stream but are cut off at `request_timeout`. The body-buffer budget is logical
+  accounting and does not bound heap or RSS (2.7).
+- Request trailers are rejected with `400`.
+- Path validation reduces, but cannot eliminate, differences from upstream path handling (2.3).
+- Log classes are heuristic; raw errors are deliberately not available in logs.
+- No WebSocket or other upgrades; upstream traffic is HTTP/1.1.
+- The listener is plain HTTP; TLS termination belongs in front of the gateway for now.
+- No authentication, rate limiting, circuit breakers, metrics or access logs.
+- Only the listed forwarding headers are scrubbed; `X-Forwarded-Host` is not generated.
+- `OPTIONS *` is answered by `net/http` itself and never forwarded.
+- `go test` has not been run on Windows by the author of this phase; Windows was only
+  cross-compiled.

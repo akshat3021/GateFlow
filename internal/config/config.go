@@ -1,7 +1,8 @@
 // Package config loads and validates the GateFlow JSON configuration.
 //
 // Policy:
-//   - Every field is optional. An absent field takes the default from Default.
+//   - Every field is optional. An absent field takes the default from Default;
+//     absent "upstreams" and "routes" mean no proxying (health endpoint only).
 //   - A field that is present is validated; zero and negative timeouts are
 //     rejected because net/http treats zero as "no timeout".
 //   - Durations are JSON strings in Go syntax, for example "500ms" or "1m".
@@ -21,10 +22,12 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 const (
@@ -37,7 +40,10 @@ const (
 
 // Config is the root of the configuration file.
 type Config struct {
-	Server Server `json:"server"`
+	Server    Server     `json:"server"`
+	Proxy     Proxy      `json:"proxy"`
+	Upstreams []Upstream `json:"upstreams"`
+	Routes    []Route    `json:"routes"`
 }
 
 // Server holds the HTTP listener settings.
@@ -48,6 +54,36 @@ type Server struct {
 	WriteTimeout      Duration `json:"write_timeout"`
 	IdleTimeout       Duration `json:"idle_timeout"`
 	ShutdownTimeout   Duration `json:"shutdown_timeout"`
+	MaxHeaderBytes    int      `json:"max_header_bytes"`
+}
+
+// Proxy holds the settings shared by every route: upstream transport limits,
+// the per-request deadline and the request-body policy.
+type Proxy struct {
+	DialTimeout           Duration `json:"dial_timeout"`
+	TLSHandshakeTimeout   Duration `json:"tls_handshake_timeout"`
+	ResponseHeaderTimeout Duration `json:"response_header_timeout"`
+	RequestTimeout        Duration `json:"request_timeout"`
+	IdleConnTimeout       Duration `json:"idle_conn_timeout"`
+	MaxIdleConns          int      `json:"max_idle_conns"`
+	MaxIdleConnsPerHost   int      `json:"max_idle_conns_per_host"`
+	MaxConnsPerHost       int      `json:"max_conns_per_host"`
+	MaxRequestBodyBytes   int64    `json:"max_request_body_bytes"`
+	MaxBufferedBodyBytes  int64    `json:"max_buffered_body_bytes"`
+}
+
+// Upstream is a named backend with a fixed base URL.
+type Upstream struct {
+	Name string `json:"name"`
+	URL  string `json:"url"`
+}
+
+// Route sends requests whose path starts with PathPrefix (whole segments) to
+// the named upstream.
+type Route struct {
+	PathPrefix  string `json:"path_prefix"`
+	Upstream    string `json:"upstream"`
+	StripPrefix bool   `json:"strip_prefix"`
 }
 
 // Duration is a time.Duration written in JSON as a Go duration string.
@@ -78,14 +114,30 @@ func seconds(n int) Duration { return Duration{Duration: time.Duration(n) * time
 
 // Default returns the configuration used for every field the file omits.
 func Default() Config {
-	return Config{Server: Server{
+	return Config{Proxy: defaultProxy(), Server: Server{
 		ListenAddr:        DefaultListenAddr,
 		ReadHeaderTimeout: seconds(5),
 		ReadTimeout:       seconds(15),
 		WriteTimeout:      seconds(30),
 		IdleTimeout:       seconds(60),
 		ShutdownTimeout:   seconds(15),
+		MaxHeaderBytes:    64 << 10,
 	}}
+}
+
+func defaultProxy() Proxy {
+	return Proxy{
+		DialTimeout:           seconds(3),
+		TLSHandshakeTimeout:   seconds(5),
+		ResponseHeaderTimeout: seconds(8),
+		RequestTimeout:        seconds(10),
+		IdleConnTimeout:       seconds(90),
+		MaxIdleConns:          100,
+		MaxIdleConnsPerHost:   16,
+		MaxConnsPerHost:       128,
+		MaxRequestBodyBytes:   1 << 20,
+		MaxBufferedBodyBytes:  64 << 20,
+	}
 }
 
 // Load reads, parses and validates the configuration file at path.
@@ -127,7 +179,7 @@ func Parse(r io.Reader) (Config, error) {
 	if err := checkStrict(data); err != nil {
 		return Config{}, err
 	}
-	if err := cfg.Server.validate(); err != nil {
+	if err := cfg.validate(); err != nil {
 		return Config{}, err
 	}
 	return cfg, nil
@@ -191,36 +243,239 @@ func strictValue(dec *json.Decoder, path string) error {
 	return err
 }
 
-func (s *Server) validate() error {
+// validate checks every section, then the rules that span sections.
+func (c Config) validate() error {
+	errs := []error{c.Server.validate(), c.Proxy.validate(), validateRouting(c.Upstreams, c.Routes)}
+	// A 504 can only be delivered if the whole request, body read plus upstream
+	// call, finishes before net/http's write deadline: read + request < write.
+	// Only enforced when there are routes, so health-only configurations keep
+	// working unchanged. It is written as request >= write - read because all
+	// three values are positive here, so the subtraction cannot overflow, while
+	// the sum read + request can wrap negative for very large durations and
+	// would then wrongly pass.
+	s, p := c.Server, c.Proxy
+	if len(c.Routes) > 0 && okDuration(s.ReadTimeout) && okDuration(s.WriteTimeout) && okDuration(p.RequestTimeout) &&
+		p.RequestTimeout.Duration >= s.WriteTimeout.Duration-s.ReadTimeout.Duration {
+		errs = append(errs, errors.New("proxy.request_timeout: server.read_timeout + proxy.request_timeout must be less than server.write_timeout, or clients see a dropped connection instead of 504"))
+	}
+	return errors.Join(errs...)
+}
+
+func okDuration(d Duration) bool { return d.err == nil && d.Duration > 0 }
+
+type namedDuration struct {
+	name string
+	d    Duration
+}
+
+// checkPositive reports every duration that failed to parse or is not above zero.
+func checkPositive(section string, ds ...namedDuration) []error {
+	var errs []error
+	for _, nd := range ds {
+		err := nd.d.err
+		if err == nil && nd.d.Duration <= 0 {
+			err = errors.New("must be greater than zero")
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s.%s: %w", section, nd.name, err))
+		}
+	}
+	return errs
+}
+
+func checkRange(field string, v, lo, hi int64) error {
+	if v < lo || v > hi {
+		return fmt.Errorf("%s: must be between %d and %d", field, lo, hi)
+	}
+	return nil
+}
+
+func (s Server) validate() error {
 	var errs []error
 	if err := validateListenAddr(s.ListenAddr); err != nil {
 		errs = append(errs, fmt.Errorf("server.listen_addr: %w", err))
 	}
-	timeouts := []struct {
-		name string
-		d    Duration
-	}{
-		{"read_header_timeout", s.ReadHeaderTimeout},
-		{"read_timeout", s.ReadTimeout},
-		{"write_timeout", s.WriteTimeout},
-		{"idle_timeout", s.IdleTimeout},
-		{"shutdown_timeout", s.ShutdownTimeout},
-	}
-	valid := true
-	for _, t := range timeouts {
-		err := t.d.err
-		if err == nil && t.d.Duration <= 0 {
-			err = errors.New("must be greater than zero")
-		}
-		if err != nil {
-			valid = false
-			errs = append(errs, fmt.Errorf("server.%s: %w", t.name, err))
-		}
-	}
-	if valid && s.ReadHeaderTimeout.Duration > s.ReadTimeout.Duration {
+	durErrs := checkPositive("server",
+		namedDuration{"read_header_timeout", s.ReadHeaderTimeout},
+		namedDuration{"read_timeout", s.ReadTimeout},
+		namedDuration{"write_timeout", s.WriteTimeout},
+		namedDuration{"idle_timeout", s.IdleTimeout},
+		namedDuration{"shutdown_timeout", s.ShutdownTimeout})
+	errs = append(errs, durErrs...)
+	if len(durErrs) == 0 && s.ReadHeaderTimeout.Duration > s.ReadTimeout.Duration {
 		errs = append(errs, errors.New("server.read_header_timeout: must not exceed read_timeout"))
 	}
+	if err := checkRange("server.max_header_bytes", int64(s.MaxHeaderBytes), 1<<10, 1<<20); err != nil {
+		errs = append(errs, err)
+	}
 	return errors.Join(errs...)
+}
+
+const (
+	maxBodyLimit     = 16 << 20 // hard ceiling for max_request_body_bytes
+	maxBufferedLimit = 1 << 30
+)
+
+func (p Proxy) validate() error {
+	durErrs := checkPositive("proxy",
+		namedDuration{"dial_timeout", p.DialTimeout},
+		namedDuration{"tls_handshake_timeout", p.TLSHandshakeTimeout},
+		namedDuration{"response_header_timeout", p.ResponseHeaderTimeout},
+		namedDuration{"request_timeout", p.RequestTimeout},
+		namedDuration{"idle_conn_timeout", p.IdleConnTimeout})
+	errs := durErrs
+	for _, c := range []struct {
+		field     string
+		v, lo, hi int64
+	}{
+		{"proxy.max_idle_conns", int64(p.MaxIdleConns), 1, 100000},
+		{"proxy.max_idle_conns_per_host", int64(p.MaxIdleConnsPerHost), 1, 100000},
+		{"proxy.max_conns_per_host", int64(p.MaxConnsPerHost), 1, 100000},
+		{"proxy.max_request_body_bytes", p.MaxRequestBodyBytes, 1, maxBodyLimit},
+		{"proxy.max_buffered_body_bytes", p.MaxBufferedBodyBytes, 1, maxBufferedLimit},
+	} {
+		if err := checkRange(c.field, c.v, c.lo, c.hi); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if p.MaxIdleConnsPerHost > p.MaxIdleConns {
+		errs = append(errs, errors.New("proxy.max_idle_conns_per_host: must not exceed max_idle_conns"))
+	}
+	if p.MaxIdleConnsPerHost > p.MaxConnsPerHost {
+		errs = append(errs, errors.New("proxy.max_idle_conns_per_host: must not exceed max_conns_per_host"))
+	}
+	if p.MaxBufferedBodyBytes < p.MaxRequestBodyBytes {
+		errs = append(errs, errors.New("proxy.max_buffered_body_bytes: must be at least max_request_body_bytes"))
+	}
+	return errors.Join(errs...)
+}
+
+// Reserved path segments belong to the gateway; no route may start with them.
+var reservedSegments = []string{"healthz", "_gateflow"}
+
+func validateRouting(ups []Upstream, routes []Route) error {
+	var errs []error
+	names := make(map[string]bool, len(ups))
+	for i, u := range ups {
+		at := fmt.Sprintf("upstreams[%d]", i)
+		switch {
+		case !validName(u.Name):
+			errs = append(errs, fmt.Errorf("%s.name: must be 1-64 characters from A-Z a-z 0-9 . _ -", at))
+		case names[u.Name]:
+			errs = append(errs, fmt.Errorf("%s.name: duplicate upstream name %q", at, u.Name))
+		default:
+			names[u.Name] = true
+		}
+		if _, err := ParseUpstreamURL(u.URL); err != nil {
+			errs = append(errs, fmt.Errorf("%s.url: %w", at, err))
+		}
+	}
+	prefixes := make(map[string]int, len(routes))
+	for i, r := range routes {
+		at := fmt.Sprintf("routes[%d]", i)
+		if err := validatePrefix(r.PathPrefix); err != nil {
+			errs = append(errs, fmt.Errorf("%s.path_prefix: %w", at, err))
+		} else if first, dup := prefixes[r.PathPrefix]; dup {
+			errs = append(errs, fmt.Errorf("%s.path_prefix: duplicate of routes[%d]", at, first))
+		} else {
+			prefixes[r.PathPrefix] = i
+		}
+		if !names[r.Upstream] {
+			errs = append(errs, fmt.Errorf("%s.upstream: unknown upstream %q", at, r.Upstream))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func validName(n string) bool {
+	if n == "" || len(n) > 64 {
+		return false
+	}
+	for _, r := range n {
+		if !(r < unicode.MaxASCII && (unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("._-", r))) {
+			return false
+		}
+	}
+	return true
+}
+
+// validatePrefix requires an absolute path of unreserved-character segments,
+// without trailing or empty segments, dot segments, percent-encoding or
+// anything that could be read two ways. The root path "/" is not supported yet.
+func validatePrefix(p string) error {
+	if !strings.HasPrefix(p, "/") || p == "/" {
+		return errors.New(`must start with "/" and name at least one segment (a root catch-all route is not supported)`)
+	}
+	segs := strings.Split(p[1:], "/")
+	for _, seg := range segs {
+		switch {
+		case seg == "":
+			return errors.New(`must not contain empty segments or a trailing "/"`)
+		case seg == "." || seg == "..":
+			return errors.New("must not contain dot segments")
+		}
+		for _, r := range seg {
+			if !(r < unicode.MaxASCII && (unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("-._~", r))) {
+				return fmt.Errorf("segment %q may only use A-Z a-z 0-9 - . _ ~ (no percent-encoding)", seg)
+			}
+		}
+	}
+	for _, res := range reservedSegments {
+		if segs[0] == res {
+			return fmt.Errorf("shadows the reserved path /%s", res)
+		}
+	}
+	return nil
+}
+
+// ParseUpstreamURL validates an upstream base URL and returns it. Only
+// http and https origins are accepted: no credentials, fragment, query string
+// or base path, because the gateway forwards the request path unchanged (or
+// prefix-stripped) and never joins it to a base path. Errors never echo the
+// input, so a mistyped credential cannot reach logs.
+func ParseUpstreamURL(raw string) (*url.URL, error) {
+	switch {
+	case strings.Contains(raw, "#"):
+		return nil, errors.New("must not contain a fragment")
+	case strings.Contains(raw, "?"):
+		return nil, errors.New("must not contain a query string")
+	}
+	u, err := url.Parse(raw)
+	switch {
+	case err != nil || u.Opaque != "":
+		return nil, errors.New("is not a valid URL")
+	case u.Scheme != "http" && u.Scheme != "https":
+		return nil, errors.New("scheme must be http or https")
+	case u.User != nil:
+		return nil, errors.New("must not contain credentials")
+	case u.Hostname() == "":
+		return nil, errors.New("must include a host")
+	case u.Path != "" && u.Path != "/" || u.RawPath != "":
+		return nil, errors.New(`must not have a base path (use "http://host:port")`)
+	case strings.HasSuffix(u.Host, ":"):
+		return nil, errors.New("has an empty port")
+	}
+	if port := u.Port(); port != "" {
+		if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+			return nil, errors.New("port must be a number from 1 to 65535")
+		}
+	}
+	if host := u.Hostname(); !validHost(host) {
+		return nil, errors.New("host must be an IP address or a DNS name")
+	}
+	return u, nil
+}
+
+func validHost(h string) bool {
+	if _, err := netip.ParseAddr(h); err == nil && !strings.Contains(h, "%") {
+		return true
+	}
+	for _, r := range h {
+		if !(r < unicode.MaxASCII && (unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("-._", r))) {
+			return false
+		}
+	}
+	return true
 }
 
 // validateListenAddr requires host:port with a numeric port in 1-65535 and a
