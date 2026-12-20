@@ -1,11 +1,11 @@
 // Package gateway is GateFlow's request path: it validates the request target,
 // answers the reserved health endpoint, matches a configured route and forwards
-// the request to that route's fixed upstream with httputil.ReverseProxy.
+// the request to a fixed or selected upstream with httputil.ReverseProxy.
 //
-// Request lifecycle (Phase 1):
+// Request lifecycle:
 //
 //	request target validation -> reserved paths -> route match -> upgrade check
-//	-> bounded body buffering -> deadline -> ReverseProxy.Rewrite -> response
+//	-> bounded body buffering -> selection/reservation -> deadline -> proxy -> release
 package gateway
 
 import (
@@ -44,17 +44,25 @@ type route struct {
 	upstream string
 	target   *url.URL
 	proxy    *httputil.ReverseProxy
+	pool     *pool
+	members  []*route
 }
 
-// Gateway is an http.Handler. All of its state is built in New and read-only
-// afterwards, except the body budget, which has its own lock.
+// Gateway is an http.Handler with immutable routes and synchronized runtime state.
 type Gateway struct {
-	routes    []*route // longest prefix first
-	transport *http.Transport
-	log       *slog.Logger
-	timeout   time.Duration
-	maxBody   int64
-	budget    *budget
+	routes          []*route // longest prefix first
+	transport       *http.Transport
+	log             *slog.Logger
+	timeout         time.Duration
+	maxBody         int64
+	budget          *budget
+	pools           []*pool
+	health          config.HealthCheck
+	healthTransport *http.Transport
+	lifecycle       sync.Mutex
+	cancelHealth    context.CancelFunc
+	healthWG        sync.WaitGroup
+	closed          bool
 }
 
 // New builds a Gateway from validated configuration. It opens no sockets.
@@ -75,19 +83,56 @@ func New(cfg config.Config, log *slog.Logger) (*Gateway, error) {
 		}
 		targets[u.Name] = t
 	}
+	pools := make(map[string]*pool, len(cfg.UpstreamPools))
+	for _, spec := range cfg.UpstreamPools {
+		p := &pool{name: spec.Name, algorithm: spec.Algorithm}
+		for _, name := range spec.Upstreams {
+			t, ok := targets[name]
+			if !ok {
+				return nil, fmt.Errorf("pool %q: unknown upstream %q", spec.Name, name)
+			}
+			p.members = append(p.members, member{name: name, target: t})
+		}
+		pools[spec.Name] = p
+		g.pools = append(g.pools, p)
+	}
+	if len(g.pools) > 0 {
+		g.health = cfg.HealthCheck
+		probePolicy := cfg.Proxy
+		probePolicy.DialTimeout = cfg.HealthCheck.Timeout
+		probePolicy.TLSHandshakeTimeout = cfg.HealthCheck.Timeout
+		probePolicy.ResponseHeaderTimeout = cfg.HealthCheck.Timeout
+		// The maximum number of simultaneous probes is bounded by the
+		// membership limit. They cannot queue behind user requests.
+		probePolicy.MaxConnsPerHost = 256
+		g.healthTransport = newTransport(probePolicy)
+		g.healthTransport.DisableKeepAlives = true
+	}
 	for _, r := range cfg.Routes {
-		t, ok := targets[r.Upstream]
-		if !ok {
-			return nil, fmt.Errorf("route %q: unknown upstream %q", r.PathPrefix, r.Upstream)
-		}
 		rt := &route{
-			prefix:   r.PathPrefix,
-			segs:     strings.Split(r.PathPrefix[1:], "/"),
-			strip:    r.StripPrefix,
-			upstream: r.Upstream,
-			target:   t,
+			prefix: r.PathPrefix,
+			segs:   strings.Split(r.PathPrefix[1:], "/"),
+			strip:  r.StripPrefix,
 		}
-		rt.proxy = g.newProxy(rt)
+		if r.UpstreamPool != "" {
+			p, ok := pools[r.UpstreamPool]
+			if !ok {
+				return nil, fmt.Errorf("route %q: unknown pool %q", r.PathPrefix, r.UpstreamPool)
+			}
+			rt.pool = p
+			for _, m := range p.members {
+				leaf := &route{prefix: rt.prefix, segs: rt.segs, strip: rt.strip, upstream: m.name, target: m.target}
+				leaf.proxy = g.newProxy(leaf)
+				rt.members = append(rt.members, leaf)
+			}
+		} else {
+			t, ok := targets[r.Upstream]
+			if !ok {
+				return nil, fmt.Errorf("route %q: unknown upstream %q", r.PathPrefix, r.Upstream)
+			}
+			rt.upstream, rt.target = r.Upstream, t
+			rt.proxy = g.newProxy(rt)
+		}
 		g.routes = append(g.routes, rt)
 	}
 	// Longest prefix first, so the first match is the longest match. Prefixes are
@@ -98,11 +143,23 @@ func New(cfg config.Config, log *slog.Logger) (*Gateway, error) {
 	return g, nil
 }
 
-// Close releases the idle upstream connections. Requests still in flight are
-// not interrupted; they end with their own context (see server.Serve).
-func (g *Gateway) Close() { g.transport.CloseIdleConnections() }
+// Close joins health workers and releases idle connections. Active proxy
+// requests end with their own context (see server.Serve).
+func (g *Gateway) Close() {
+	g.lifecycle.Lock()
+	defer g.lifecycle.Unlock()
+	g.closed = true
+	if g.cancelHealth != nil {
+		g.cancelHealth()
+		g.healthWG.Wait()
+	}
+	if g.healthTransport != nil {
+		g.healthTransport.CloseIdleConnections()
+	}
+	g.transport.CloseIdleConnections()
+}
 
-// newTransport builds the one Transport shared by every route. Every limit is
+// newTransport builds the transport policy shared by routes and probes. Every limit is
 // explicit. It never reads HTTP_PROXY, never negotiates HTTP/2 with upstreams
 // and never compresses or decompresses on the client's behalf, so the gateway
 // stays transparent. Go's transport does not follow redirects here: ReverseProxy
@@ -218,6 +275,15 @@ func (g *Gateway) forward(w http.ResponseWriter, r *http.Request, rt *route, t t
 		return
 	}
 	defer release()
+	if rt.pool != nil {
+		i, done, ok := rt.pool.acquire()
+		if !ok {
+			http.Error(w, "no healthy upstream", http.StatusServiceUnavailable)
+			return
+		}
+		defer done()
+		rt = rt.members[i]
+	}
 
 	// The deadline covers only the upstream phase. Body reading is bounded by
 	// the server's read_timeout; config validation keeps read_timeout +

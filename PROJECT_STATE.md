@@ -1,5 +1,46 @@
 # PROJECT_STATE
 
+**Status: `PHASE_2_LOCALLY_VERIFIED_AWAITING_CI`**
+
+**Next permitted action:** verify Phase 2 on Windows and CI, then review. Do not start Phase 3.
+
+## Phase 2 implementation candidate — 2026-12-20
+
+Baseline: the owner's Phase 1 final-r2 source archive. Owner-provided terminal output confirms
+gofmt, vet, normal tests, race tests and build passed on Windows/amd64 (Go 1.27.5, GCC 14.2.0).
+Manual tests demonstrated 200 health, users and products, prefix stripping, POST body forwarding,
+404, 502 during unavailable backend and 504 during delay. The latest GitHub Actions screenshot
+shows CI #3 green on main (duration 1m27s); individual job logs were not inspected.
+
+Phase 2 adds strict pool configuration, round robin, least connections with rotating ties,
+atomic selection plus reservation, idempotent release, cancellable active health checking,
+503 on no eligible member and recovery. Existing routes, demo and proxy behavior remain.
+The probe policy is global, and health/counters are scoped to a named pool membership;
+initial health is unknown and excluded. No retries, breakers, rate limits or metrics.
+
+Added tests cover validation, concurrent reservation and release, HTTP routing across shared
+pools, health failure and recovery, no healthy member, liveness, client cancellation, no
+cross-backend retries, redirects and cancellation/join of probe workers.
+
+Verification in this environment:
+
+| Check | Result |
+|---|---|
+| gofmt -l . | NOT RUN (gofmt not installed) |
+| go vet ./... | NOT RUN (Go compiler unavailable) |
+| go test -count=1 ./... | NOT RUN (Go compiler unavailable) |
+| go test -race -count=1 ./... | NOT RUN (Go compiler unavailable) |
+| go build ./... | NOT RUN (Go compiler unavailable) |
+| Windows smoke test and GitHub Actions | NOT RUN for Phase 2 |
+
+The executable named go on PATH is unrelated: `go version` prints "Go: Unknown option: version".
+The other attempted Go commands likewise reject their subcommand. Formatting may need gofmt
+on the owner's machine. This is a source candidate, not an accepted phase. Nothing was pushed.
+
+---
+
+## Historical record: previous Phase 1 verification notes
+
 **Status: `PHASE_1_FINAL_FIX_AWAITING_WINDOWS_VERIFICATION`**
 
 **Next permitted action: run the Phase 1 regression and full suite on a compatible Go toolchain, then verify the Windows demonstration and CI. Phase 2 is not authorized until those gates pass.**

@@ -21,18 +21,18 @@ upstreams, and anything requiring a database.
 GateFlow is not described as distributed, production-ready or high-performance. Those words need
 recorded evidence (multi-instance tests, load benchmarks).
 
-## 2. Implemented architecture (Phases 0-1) [Implemented]
+## 2. Implemented architecture (Phases 0-2) [Implemented, Phase 2 verification pending]
 
 ```text
 cmd/gateflow        entry point: flags, wiring, signal handling
 cmd/mock-upstream   demonstration upstream (not part of the gateway)
 internal/config     JSON loading, defaults, validation, upstream URL rules
 internal/server     http.Server, timeouts, bounded graceful shutdown
-internal/gateway    request-target validation, routing, body policy, ReverseProxy
+internal/gateway    request-target validation, routing, body policy, ReverseProxy, pool selection and health workers
 ```
 
-`main` loads and validates config, builds the gateway (no sockets), then listens, then hands the
-listener and a signal-aware context to `server.Serve`; after `Serve` returns it calls
+`main` loads and validates config, builds the gateway (no sockets), then listens, starts health workers with a signal-aware context, then hands the
+listener and that context to `server.Serve`; after `Serve` returns it calls
 `gateway.Close`. Invalid configuration therefore never opens a port. There is no global mutable
 state; the gateway's route table, transport and proxies are built once and are read-only.
 
@@ -47,9 +47,11 @@ net/http parses the request
      4. route match (longest whole-segment prefix)                      -> 404, no upstream contact
      5. protocol-upgrade check                                          -> 501
      6. body policy: 413 / 503 / 408 / 400 before any upstream contact
-     7. request deadline (proxy.request_timeout)
-     8. ReverseProxy.Rewrite -> shared Transport -> the route's fixed upstream
-     9. response streamed back; failures before the first byte -> 502 / 504
+     7. pooled route: choose healthy member + reserve slot -> 503 if none
+     8. request deadline (proxy.request_timeout)
+     9. ReverseProxy.Rewrite -> shared Transport -> selected or fixed upstream
+    10. response streamed back; failures before the first byte -> 502 / 504
+    11. deferred release of reservation and body budget
 ```
 
 `gateway.ServeHTTP` does its own dispatch instead of using `http.ServeMux` on purpose. The mux
@@ -243,6 +245,7 @@ GateFlow does not do that.
 | Body over limit | `413` |
 | Body stalled past the server read timeout | `408` |
 | Body buffer budget exhausted | `503` + `Retry-After` |
+| No healthy member in a pool | `503` (fixed body, no upstream contact for this request) |
 | Protocol upgrade requested (WebSocket, h2c) | `501` |
 | Upstream refused or dropped the connection, bad TLS, bad response head | `502` |
 | Upstream or dial/TLS/header timeout, or `request_timeout` expired | `504` |
@@ -293,8 +296,8 @@ Go cannot kill a goroutine, and `net/http` does not wait for handler goroutines.
 derived from `r.Context()`, so a forced close cancels in-flight upstream requests (a test
 demonstrates this). `Serve` returns `nil` only when the listener stopped because of the shutdown
 and in-flight requests drained before the deadline; a missed deadline, or a listener failure that
-races with cancellation, is returned as an error. Future gateway-owned goroutines (health
-checkers) must be joined by their owner before `Serve` returns.
+races with cancellation, is returned as an error. Health workers observe the signal context, and `gateway.Close` cancels and joins them
+after `Serve` returns, before process exit.
 
 ## 3. Configuration policy [Implemented]
 
@@ -313,7 +316,7 @@ checkers) must be joined by their owner before `Serve` returns.
   never echo the URL, so a mistyped password cannot reach logs); route prefixes are unique,
   start with `/`, use only `A-Za-z0-9-._~` segments, have no empty, dot or percent-encoded
   segments, are not `/`, and do not equal or sit under `/healthz` or `/_gateflow`; every route
-  names an existing upstream.
+  names an existing upstream or named pool.
 - Numeric limits are range-checked (see README), `max_idle_conns_per_host` may not exceed
   `max_idle_conns` or `max_conns_per_host`, `max_buffered_body_bytes >= max_request_body_bytes`,
   and with routes present `read_timeout + request_timeout < write_timeout`. The last rule is
@@ -329,7 +332,7 @@ separate top-level `proxy` block (they are shared by all routes, not listener se
 `max_header_bytes` is in `server`. Names `upstreams[].name/url` and
 `routes[].path_prefix/upstream/strip_prefix` are as proposed.
 
-## 4. Remaining request lifecycle [Planned]
+## 4. Remaining request lifecycle [Partially implemented]
 
 The implemented lifecycle is in section 2.1. Later phases insert into it:
 
@@ -343,10 +346,9 @@ The implemented lifecycle is in section 2.1. Later phases insert into it:
    reveal whether a key exists.
 2. **Rate limiting** (Phase 3): per-identity token bucket (section 8).
 3. **Selection and reservation** (Phase 2): balancer picks an eligible upstream and increments
-   its in-flight counter in one atomic step (section 6). Today each route has exactly one fixed
-   upstream and there is no eligibility concept, which is why no `503` for "no upstream" exists.
-4. **Completion accounting** (Phase 2/4): a single `defer` releases the reservation and records
-   the outcome, whatever the exit path.
+   its in-flight counter in one atomic step (section 6). Implemented for pooled routes; fixed
+   routes preserve their original semantics.
+4. **Completion accounting** (Phase 2/4): a single `defer` releases the reservation whatever the exit path. Outcome metrics are planned.
 5. **Metrics and logging** (Phase 4): bounded-cardinality labels; secrets redacted.
 
 ## 5. Routing evolution [Planned]
@@ -354,15 +356,15 @@ The implemented lifecycle is in section 2.1. Later phases insert into it:
 Per-route method filtering (`405` for unsupported methods), a root catch-all route and upstream
 base paths were deferred from Phase 1 and need explicit approval and their own tests.
 
-## 6. Concurrency ownership [Planned]
+## 6. Concurrency ownership [Partially implemented]
 
 Each package owns its state and exposes methods, not fields.
 
 | State | Owner | Rule |
 |---|---|---|
-| Upstream pool, in-flight counters | `balancer` | Selection and reservation happen under one lock or one CAS loop, so two requests cannot both pick the last free slot or skew Least Connections. |
+| Upstream pool, in-flight counters | `gateway.pool` | Selection and reservation happen under one lock; all routes using the same pool see the same counters. |
 | In-flight counter release | proxy handler | One `defer release()` created at reservation time; runs on success, error, panic and client cancellation. Release is idempotent. |
-| Health status | `health` | One goroutine per upstream, started with a context and joined on shutdown. Status stored atomically; the balancer only reads it. |
+| Health status | `gateway.pool` and gateway workers | One goroutine per pool membership, started with a context and joined on shutdown. Status is protected by the selection lock. |
 | Circuit breaker | `breaker` | State machine closed → open → half-open under a mutex. Half-open admits at most N concurrent probes; extra requests fail fast. Transitions are timestamp-driven, with no timer goroutines. |
 | Rate-limit buckets | `ratelimit` | Map keyed by identity, sharded or mutex-protected, with a hard cap and idle eviction so memory is bounded under key-churn attacks. |
 | Metrics | `metrics` | Atomic counters and fixed bucket histograms; label values drawn from a closed set (route name, status class), never raw paths or client input. |
@@ -370,16 +372,28 @@ Each package owns its state and exposes methods, not fields.
 Rules for all goroutines: owned by a component, started with a `context`, stopped by cancelling
 it, and covered by a test that checks it exits.
 
-## 7. Health checks versus circuit breakers [Planned]
+## 7. Load balancing and health checks [Phase 2, verification pending]
 
-- **Active health checks** probe an upstream on a schedule independent of user traffic. They find
-  dead upstreams before users do and detect recovery. Probes have their own timeout and are
-  cancelled at shutdown.
-- **Circuit breakers** are passive: they observe real request outcomes and open when failures
-  exceed a threshold, stopping traffic that is failing now. They protect an upstream that still
-  answers probes but fails real requests.
-- An upstream is eligible only if the active check says healthy **and** its breaker admits the
-  request. The two signals are kept separate and combined only at selection time.
+- A route names one fixed upstream or a configured pool. Pool membership and proxy targets
+  are immutable; routes referencing one pool share its health, cursor and active counters.
+  The same upstream in multiple pools has independent state. Fixed routes are not health-gated.
+- Round robin scans from a rotating cursor until it finds a healthy member. Least connections
+  scans eligible members for the lowest number of active proxy exchanges, rotating ties.
+  Both are O(M) time and O(1) extra selection space for a pool of M members. Selection and
+  increment share one mutex, including health transitions. Release is idempotent and deferred
+  immediately, so normal response, error, cancellation or panic unwinds the reservation.
+  Body buffering happens before reservation, and response copying is counted until it returns.
+- Active probes use a separate, non-reusing transport with the configured deadline, no
+  redirects, no forwarded headers and no user-controlled destination or path. Only 2xx response
+  headers are required (the body is closed without draining). All members start ineligible.
+  A failure immediately removes a member and a success restores it. Existing exchanges
+  are not terminated when health changes. One worker per membership probes immediately, then
+  waits the configured interval after each result. Up to 256 memberships are allowed.
+- Health is necessarily stale between probes; selection may still encounter a failed member
+  and return 502 or 504. All-ineligible pools yield 503, independent of process liveness.
+  No gateway-level retry or reselection of failed requests is performed.
+- Circuit breakers (Phase 3) will observe real request outcomes separately from health.
+  Weighted selection, health thresholds and passive health are not in this phase.
 
 ## 8. Rate limiting [Planned]
 
@@ -428,20 +442,20 @@ fully without Redis.
 
 Implemented (details in sections 2.4-2.9): context propagation so client disconnects and forced
 closes cancel upstream work; explicit transport and request timeouts; no application retries;
-one shared transport with bounded pools; `502`/`504`/`413`/`408` mapping with fixed bodies.
+one shared proxy transport with bounded connection pools and a separate health transport; `502`/`504`/`413`/`408` mapping with fixed bodies.
 
-Planned:
+Current and planned:
 
 - **Retries**: none by default. Any future policy must account for method safety/idempotency,
   replayable bodies, remaining deadline and whether response bytes were already sent, and must
   be documented against Go's own transport retries (section 2.5).
-- **`503`** when no upstream is eligible or a breaker is open (Phases 2-3). Phase 1 returns `503`
-  only for exhausted body-buffer capacity.
+- **`503`** when no pooled member is eligible (Phase 2) or body-buffer capacity is exhausted.
+  Breaker-open responses remain planned for Phase 3.
 - **Graceful shutdown**: stop accepting, drain in-flight requests until `shutdown_timeout`, force
   close the remaining connections, rely on request-context cancellation to stop handlers and
   upstream calls, join gateway-owned goroutines (health checkers), then exit. Stages and their
-  guarantees are in section 2. [Listener, draining and forced closure Implemented; the rest
-  Planned]
+  guarantees are in section 2. Health worker cancellation and joining are implemented;
+  handler goroutines are not joined by net/http.
 
 ## 11. Trade-offs and decisions
 
@@ -475,8 +489,8 @@ supervisor authorization.
 | Phase | Scope | Status |
 |---|---|---|
 | 0 | Architecture, requirements, repository foundation and development environment | Approved; owner pushed it to GitHub (owner-reported CI #1 success) |
-| 1 | Core HTTP reverse proxy, routing and mock upstream services | Implemented; final body-reader correction awaiting Windows and CI verification |
-| 2 | Concurrent load balancing and upstream health management | Not started |
+| 1 | Core HTTP reverse proxy, routing and mock upstream services | Verified on owner Windows and GitHub Actions CI #3 |
+| 2 | Concurrent load balancing and upstream health management | Implementation awaiting verification |
 | 3 | Authentication, rate limiting, circuit breakers and reliability policies | Not started |
 | 4 | Metrics, logging and monitoring dashboard | Not started |
 | 5 | Distributed functionality, concurrency verification, security review, failure simulation and benchmarking | Not started |
@@ -485,9 +499,9 @@ supervisor authorization.
 
 Each phase needs explicit authorization after supervisor review.
 
-## 13. Known limitations (Phase 1)
+## 13. Known limitations (Phase 2)
 
-- One fixed upstream per route: no load balancing, health checking, failover or retries.
+- Pool health is sampled, not instantaneous. No cross-backend retries, passive health or weighted selection.
 - No root catch-all route, no per-route method filtering, no upstream base paths.
 - Request bodies are buffered (default limit 1 MiB); there are no streaming uploads. Response
   bodies stream but are cut off at `request_timeout`. The body-buffer budget is logical
@@ -500,5 +514,4 @@ Each phase needs explicit authorization after supervisor review.
 - No authentication, rate limiting, circuit breakers, metrics or access logs.
 - Only the listed forwarding headers are scrubbed; `X-Forwarded-Host` is not generated.
 - `OPTIONS *` is answered by `net/http` itself and never forwarded.
-- `go test` has not been run on Windows by the author of this phase; Windows was only
-  cross-compiled.
+- Phase 2 has not been compiled or tested in the current environment; see PROJECT_STATE.md.

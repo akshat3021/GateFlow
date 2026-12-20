@@ -46,7 +46,7 @@ func run(args []string) error {
 	if err != nil {
 		return fmt.Errorf("build gateway: %w", err)
 	}
-	defer gw.Close() // releases pooled upstream connections after Serve returns
+	defer gw.Close() // cancels and joins probes, then releases idle connections
 
 	ln, err := net.Listen("tcp", cfg.Server.ListenAddr)
 	if err != nil {
@@ -55,5 +55,6 @@ func run(args []string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	gw.StartHealthChecks(ctx)
 	return server.New(cfg.Server, gw, log).Serve(ctx, ln)
 }

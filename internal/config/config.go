@@ -40,10 +40,12 @@ const (
 
 // Config is the root of the configuration file.
 type Config struct {
-	Server    Server     `json:"server"`
-	Proxy     Proxy      `json:"proxy"`
-	Upstreams []Upstream `json:"upstreams"`
-	Routes    []Route    `json:"routes"`
+	Server        Server         `json:"server"`
+	Proxy         Proxy          `json:"proxy"`
+	Upstreams     []Upstream     `json:"upstreams"`
+	Routes        []Route        `json:"routes"`
+	UpstreamPools []UpstreamPool `json:"upstream_pools"`
+	HealthCheck   HealthCheck    `json:"health_check"`
 }
 
 // Server holds the HTTP listener settings.
@@ -78,12 +80,31 @@ type Upstream struct {
 	URL  string `json:"url"`
 }
 
-// Route sends requests whose path starts with PathPrefix (whole segments) to
-// the named upstream.
+// UpstreamPool names a set of backends sharing selection and health state.
+type UpstreamPool struct {
+	Name      string   `json:"name"`
+	Upstreams []string `json:"upstreams"`
+	Algorithm string   `json:"algorithm"`
+}
+
+const (
+	RoundRobin       = "round_robin"
+	LeastConnections = "least_connections"
+)
+
+// HealthCheck is the active probe policy for pooled backends.
+type HealthCheck struct {
+	Path     string   `json:"path"`
+	Interval Duration `json:"interval"`
+	Timeout  Duration `json:"timeout"`
+}
+
+// Route selects exactly one fixed upstream or named pool.
 type Route struct {
-	PathPrefix  string `json:"path_prefix"`
-	Upstream    string `json:"upstream"`
-	StripPrefix bool   `json:"strip_prefix"`
+	PathPrefix   string `json:"path_prefix"`
+	Upstream     string `json:"upstream"`
+	UpstreamPool string `json:"upstream_pool"`
+	StripPrefix  bool   `json:"strip_prefix"`
 }
 
 // Duration is a time.Duration written in JSON as a Go duration string.
@@ -114,7 +135,7 @@ func seconds(n int) Duration { return Duration{Duration: time.Duration(n) * time
 
 // Default returns the configuration used for every field the file omits.
 func Default() Config {
-	return Config{Proxy: defaultProxy(), Server: Server{
+	return Config{Proxy: defaultProxy(), HealthCheck: HealthCheck{Path: "/healthz", Interval: seconds(2), Timeout: seconds(1)}, Server: Server{
 		ListenAddr:        DefaultListenAddr,
 		ReadHeaderTimeout: seconds(5),
 		ReadTimeout:       seconds(15),
@@ -245,7 +266,7 @@ func strictValue(dec *json.Decoder, path string) error {
 
 // validate checks every section, then the rules that span sections.
 func (c Config) validate() error {
-	errs := []error{c.Server.validate(), c.Proxy.validate(), validateRouting(c.Upstreams, c.Routes)}
+	errs := []error{c.Server.validate(), c.Proxy.validate(), validateRouting(c.Upstreams, c.UpstreamPools, c.Routes), c.HealthCheck.validate()}
 	// A 504 can only be delivered if the whole request, body read plus upstream
 	// call, finishes before net/http's write deadline: read + request < write.
 	// Only enforced when there are routes, so health-only configurations keep
@@ -353,7 +374,7 @@ func (p Proxy) validate() error {
 // Reserved path segments belong to the gateway; no route may start with them.
 var reservedSegments = []string{"healthz", "_gateflow"}
 
-func validateRouting(ups []Upstream, routes []Route) error {
+func validateRouting(ups []Upstream, pools []UpstreamPool, routes []Route) error {
 	var errs []error
 	names := make(map[string]bool, len(ups))
 	for i, u := range ups {
@@ -370,6 +391,37 @@ func validateRouting(ups []Upstream, routes []Route) error {
 			errs = append(errs, fmt.Errorf("%s.url: %w", at, err))
 		}
 	}
+	poolNames := make(map[string]bool, len(pools))
+	memberships := 0
+	for i, pool := range pools {
+		at := fmt.Sprintf("upstream_pools[%d]", i)
+		if !validName(pool.Name) {
+			errs = append(errs, fmt.Errorf("%s.name: invalid pool name", at))
+		} else if poolNames[pool.Name] {
+			errs = append(errs, fmt.Errorf("%s.name: duplicate pool name %q", at, pool.Name))
+		} else {
+			poolNames[pool.Name] = true
+		}
+		if pool.Algorithm != RoundRobin && pool.Algorithm != LeastConnections {
+			errs = append(errs, fmt.Errorf("%s.algorithm: must be round_robin or least_connections", at))
+		}
+		if len(pool.Upstreams) == 0 {
+			errs = append(errs, fmt.Errorf("%s.upstreams: must not be empty", at))
+		}
+		memberships += len(pool.Upstreams)
+		seen := make(map[string]bool, len(pool.Upstreams))
+		for j, name := range pool.Upstreams {
+			if !names[name] {
+				errs = append(errs, fmt.Errorf("%s.upstreams[%d]: unknown upstream %q", at, j, name))
+			} else if seen[name] {
+				errs = append(errs, fmt.Errorf("%s.upstreams[%d]: duplicate upstream %q", at, j, name))
+			}
+			seen[name] = true
+		}
+	}
+	if memberships > 256 || len(pools) > 128 {
+		errs = append(errs, errors.New("upstream_pools: at most 128 pools and 256 total memberships are supported"))
+	}
 	prefixes := make(map[string]int, len(routes))
 	for i, r := range routes {
 		at := fmt.Sprintf("routes[%d]", i)
@@ -380,8 +432,30 @@ func validateRouting(ups []Upstream, routes []Route) error {
 		} else {
 			prefixes[r.PathPrefix] = i
 		}
-		if !names[r.Upstream] {
+		if r.Upstream != "" && r.UpstreamPool != "" {
+			errs = append(errs, fmt.Errorf("%s: specify exactly one of upstream and upstream_pool", at))
+		} else if r.UpstreamPool != "" {
+			if !poolNames[r.UpstreamPool] {
+				errs = append(errs, fmt.Errorf("%s.upstream_pool: unknown pool %q", at, r.UpstreamPool))
+			}
+		} else if !names[r.Upstream] {
 			errs = append(errs, fmt.Errorf("%s.upstream: unknown upstream %q", at, r.Upstream))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (h HealthCheck) validate() error {
+	errs := checkPositive("health_check", namedDuration{"interval", h.Interval}, namedDuration{"timeout", h.Timeout})
+	if okDuration(h.Interval) && h.Interval.Duration < 100*time.Millisecond {
+		errs = append(errs, errors.New("health_check.interval: must be at least 100ms"))
+	}
+	if okDuration(h.Interval) && okDuration(h.Timeout) && h.Timeout.Duration > h.Interval.Duration {
+		errs = append(errs, errors.New("health_check.timeout: must not exceed interval"))
+	}
+	if h.Path != "/" {
+		if err := validatePathSegments(h.Path); err != nil {
+			errs = append(errs, fmt.Errorf("health_check.path: %w", err))
 		}
 	}
 	return errors.Join(errs...)
@@ -402,7 +476,7 @@ func validName(n string) bool {
 // validatePrefix requires an absolute path of unreserved-character segments,
 // without trailing or empty segments, dot segments, percent-encoding or
 // anything that could be read two ways. The root path "/" is not supported yet.
-func validatePrefix(p string) error {
+func validatePathSegments(p string) error {
 	if !strings.HasPrefix(p, "/") || p == "/" {
 		return errors.New(`must start with "/" and name at least one segment (a root catch-all route is not supported)`)
 	}
@@ -420,8 +494,16 @@ func validatePrefix(p string) error {
 			}
 		}
 	}
+	return nil
+}
+
+func validatePrefix(p string) error {
+	if err := validatePathSegments(p); err != nil {
+		return err
+	}
+	first := strings.Split(p[1:], "/")[0]
 	for _, res := range reservedSegments {
-		if segs[0] == res {
+		if first == res {
 			return fmt.Errorf("shadows the reserved path /%s", res)
 		}
 	}

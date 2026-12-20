@@ -1,13 +1,13 @@
 # GateFlow
 
 GateFlow is a lightweight API gateway written in Go, built as a learning and portfolio project.
-It routes incoming HTTP requests by path prefix to fixed upstream services and proxies them.
+It routes HTTP requests by path prefix to fixed upstream services or load-balanced pools.
 
-> **Status: early development (Phase 1 of 7, final correction awaiting verification).** GateFlow is a working HTTP
-> reverse proxy with configurable routing and strict request validation. It does **not** yet have
-> load balancing, health checking of upstreams, authentication, rate limiting, circuit breakers,
-> metrics or a dashboard. It has not been benchmarked and should not be exposed to untrusted
-> networks. See [ARCHITECTURE.md](ARCHITECTURE.md) and [PROJECT_STATE.md](PROJECT_STATE.md).
+> **Status: Phase 2 implementation awaiting verification.** Phase 1 passed owner-reported
+> Windows tests and GitHub Actions. Phase 2 adds concurrent load balancing and active health
+> checks. Authentication, rate limiting, circuit breakers, metrics and benchmarking remain
+> future work. Do not expose this development gateway to untrusted networks.
+> See [ARCHITECTURE.md](ARCHITECTURE.md) and [PROJECT_STATE.md](PROJECT_STATE.md).
 
 ## What works today
 
@@ -19,8 +19,10 @@ It routes incoming HTTP requests by path prefix to fixed upstream services and p
 - Request hardening: ambiguous paths rejected (never "cleaned"), request-body size limit with a
   body-buffer budget, header size limit, request trailers refused, forwarding headers replaced,
   hop-by-hop headers removed, `CONNECT` / absolute-form / upgrade requests refused.
+- Round-robin and least-connections selection across named pools; active health probes exclude
+  unavailable members and restore recovered members.
 - Failure logs carry only a fixed error class and safe metadata, never raw error text.
-- Clear failure semantics: 400, 404, 408, 413, 501, 502, 503 (body-buffer capacity only), 504.
+- Clear failure semantics: 400, 404, 408, 413, 501, 502, 503 (body-buffer capacity or no healthy pool member), 504.
 - `GET /healthz` liveness endpoint, structured JSON logs, graceful shutdown.
 - `mock-upstream`, a small demonstration service for trying it all out.
 
@@ -153,8 +155,41 @@ producing a `504`, so the configuration is rejected with an explanation.
 (`http://host:port` or `https://host:port`; no credentials, path, query or fragment).
 
 **`routes[]`**: `path_prefix` (starts with `/`, segments of `A-Za-z0-9-._~`, no trailing slash,
-not `/`, not under `/healthz` or `/_gateflow`), `upstream` (a name above) and `strip_prefix`
-(default `false`).
+not `/`, not under `/healthz` or `/_gateflow`), exactly one nonempty `upstream` or
+`upstream_pool` (a configured name), and `strip_prefix` (default `false`).
+
+**`upstream_pools[]`**: unique `name`, nonempty list `upstreams` of distinct existing names,
+and `algorithm` (`round_robin` or `least_connections`). At most 128 pools and 256 total
+memberships. Routes referencing the same pool share its counters.
+
+**`health_check`**: global pooled-backend probe policy.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `path` | `/healthz` | Absolute unescaped path, no query, dot or empty segments; root allowed |
+| `interval` | `2s` | Delay after each completed probe, minimum 100ms |
+| `timeout` | `1s` | Whole probe deadline, positive and no greater than interval |
+
+Pooled members start unavailable until a 2xx probe; one failure excludes a member, one success
+restores it. No redirects are followed. Each membership has its own worker. Fixed upstream
+routes keep their Phase 1 behavior and are not health-gated. No cross-backend retries.
+
+### Load balancing demo
+
+Run the existing two mock upstreams on ports 9001 and 9002, and start GateFlow with
+`configs/pool-demo.json` instead of `configs/demo.json`. Wait until both health transitions are
+logged. In Windows CMD:
+
+```bat
+for /L %i in (1,1,6) do @curl.exe -s http://127.0.0.1:8080/api/rr/42
+curl.exe -i http://127.0.0.1:8080/api/lc/42
+```
+
+Round robin alternates healthy members. Stop one mock process, wait for its unhealthy
+transition, and repeat: only the remaining member should answer. Stop both and wait for
+health checks: pooled routes return 503 while gateway `/healthz` remains 200. Restart a
+mock, wait for its healthy transition, and repeat to verify recovery. Least connections
+counts active proxy exchanges, not TCP sockets; equal counts use rotating tie breaks.
 
 Durations are strings such as `"500ms"` or `"1m"`.
 
