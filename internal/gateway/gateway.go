@@ -5,7 +5,7 @@
 // Request lifecycle:
 //
 //	request target validation -> reserved paths -> route match -> upgrade check
-//	-> bounded body buffering -> selection/reservation -> deadline -> proxy -> release
+//	-> route policy -> bounded body buffering -> selection/reservation -> deadline -> proxy -> release
 package gateway
 
 import (
@@ -46,6 +46,7 @@ type route struct {
 	proxy    *httputil.ReverseProxy
 	pool     *pool
 	members  []*route
+	policy   *routePolicy
 }
 
 // Gateway is an http.Handler with immutable routes and synchronized runtime state.
@@ -114,6 +115,11 @@ func New(cfg config.Config, log *slog.Logger) (*Gateway, error) {
 			segs:   strings.Split(r.PathPrefix[1:], "/"),
 			strip:  r.StripPrefix,
 		}
+		policy, err := newRoutePolicy(r)
+		if err != nil {
+			return nil, fmt.Errorf("route %q: %w", r.PathPrefix, err)
+		}
+		rt.policy = policy
 		if r.UpstreamPool != "" {
 			p, ok := pools[r.UpstreamPool]
 			if !ok {
@@ -218,6 +224,9 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if isUpgrade(r) {
 		http.Error(w, "protocol upgrades are not supported", http.StatusNotImplemented)
+		return
+	}
+	if rt.policy != nil && !rt.policy.admit(w, r) {
 		return
 	}
 	g.forward(w, r, rt, t)

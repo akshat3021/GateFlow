@@ -3,10 +3,10 @@
 GateFlow is a lightweight API gateway written in Go, built as a learning and portfolio project.
 It routes HTTP requests by path prefix to fixed upstream services or load-balanced pools.
 
-> **Status: Phase 2 implementation awaiting verification.** Phase 1 passed owner-reported
-> Windows tests and GitHub Actions. Phase 2 adds concurrent load balancing and active health
-> checks. Authentication, rate limiting, circuit breakers, metrics and benchmarking remain
-> future work. Do not expose this development gateway to untrusted networks.
+> **Status: Phase 3A implementation awaiting verification.** Phase 2 passed owner-reported
+> Windows tests, manual failover/recovery and GitHub Actions. Phase 3A adds optional per-route
+> API-key authentication and local rate limiting. Circuit breakers, metrics and benchmarking
+> remain future work. Do not expose this development gateway to untrusted networks.
 > See [ARCHITECTURE.md](ARCHITECTURE.md) and [PROJECT_STATE.md](PROJECT_STATE.md).
 
 ## What works today
@@ -21,8 +21,9 @@ It routes HTTP requests by path prefix to fixed upstream services or load-balanc
   hop-by-hop headers removed, `CONNECT` / absolute-form / upgrade requests refused.
 - Round-robin and least-connections selection across named pools; active health probes exclude
   unavailable members and restore recovered members.
+- Optional route API-key authentication (environment-supplied credentials) and bounded per-client token buckets.
 - Failure logs carry only a fixed error class and safe metadata, never raw error text.
-- Clear failure semantics: 400, 404, 408, 413, 501, 502, 503 (body-buffer capacity or no healthy pool member), 504.
+- Clear failure semantics: 400, 401, 404, 408, 413, 429, 501, 502, 503 (body-buffer capacity or no healthy pool member), 504.
 - `GET /healthz` liveness endpoint, structured JSON logs, graceful shutdown.
 - `mock-upstream`, a small demonstration service for trying it all out.
 
@@ -227,3 +228,33 @@ go vet ./...
 go test ./...
 go test -race ./...  # requires cgo and a compatible C compiler; CI runs it on Linux
 ```
+
+## Route access policies (Phase 3A)
+
+Policies are opt-in on the matched route, not inherited from a less-specific route.
+Existing configurations remain unchanged. Fields:
+
+- `api_key_envs`: optional nonempty array of up to 32 distinct environment variable names
+  (uppercase letters, digits after the first character, underscores). At startup each must
+  contain a distinct API key of 16–256 visible ASCII characters, excluding comma.
+  Send exactly one `X-API-Key` header. Missing, invalid or duplicate credentials return
+  401. Keys are compared as fixed-length hashes and the consumed header is removed from the
+  request before forwarding. Public routes preserve their prior forwarding behavior.
+  Change keys by restarting the gateway. Never put real keys into JSON or commit them.
+- `rate_limit`: optional object with required integer fields
+  `requests_per_second` (1–10000), `burst` (1–10000) and `max_clients` (1–4096).
+  Total bucket capacity across routes is capped at 65536. Authenticated identities are
+  configured keys; public identities are TCP peer IP addresses (not forwarded headers).
+  Each bucket starts full, refills continuously, and consumes one token per admitted request.
+  Rejections return 429 with a whole-second `Retry-After` value. At capacity only a fully
+  refilled oldest bucket may be replaced; otherwise a new identity is rejected.
+- Authentication and rate limiting run before body buffering and upstream selection.
+  Admitted attempts are charged even if the upstream fails; no refunds or retries.
+  The liveness endpoint remains independent. Limits are local to this process and reset on
+  restart.
+
+`configs/policy-demo.json` illustrates both policies. Set a locally generated random value
+in the `GATEFLOW_DEMO_KEY` environment variable before starting GateFlow with that config;
+start the mock upstream on port 9001 as in the earlier demo. Without that variable startup
+fails. The listener uses cleartext HTTP for loopback development; do not send real credentials
+over an untrusted connection. Authentication alone is not a complete abuse-defense strategy.

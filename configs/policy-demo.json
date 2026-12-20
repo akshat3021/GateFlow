@@ -1,0 +1,20 @@
+{
+  "upstreams": [
+    {"name": "users", "url": "http://127.0.0.1:9001"}
+  ],
+  "routes": [
+    {
+      "path_prefix": "/api/secure",
+      "upstream": "users",
+      "strip_prefix": true,
+      "api_key_envs": ["GATEFLOW_DEMO_KEY"],
+      "rate_limit": {"requests_per_second": 1, "burst": 2, "max_clients": 16}
+    },
+    {
+      "path_prefix": "/api/public",
+      "upstream": "users",
+      "strip_prefix": true,
+      "rate_limit": {"requests_per_second": 1, "burst": 2, "max_clients": 128}
+    }
+  ]
+}

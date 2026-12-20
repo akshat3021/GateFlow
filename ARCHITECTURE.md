@@ -21,7 +21,7 @@ upstreams, and anything requiring a database.
 GateFlow is not described as distributed, production-ready or high-performance. Those words need
 recorded evidence (multi-instance tests, load benchmarks).
 
-## 2. Implemented architecture (Phases 0-2) [Implemented, Phase 2 verification pending]
+## 2. Implemented architecture (Phases 0-3A) [Phase 3A verification pending]
 
 ```text
 cmd/gateflow        entry point: flags, wiring, signal handling
@@ -46,6 +46,7 @@ net/http parses the request
      3. reserved paths: /healthz (GET/HEAD) answered; /_gateflow/* 404
      4. route match (longest whole-segment prefix)                      -> 404, no upstream contact
      5. protocol-upgrade check                                          -> 501
+     5a. optional matched-route authentication / rate limiting -> 401 / 429
      6. body policy: 413 / 503 / 408 / 400 before any upstream contact
      7. pooled route: choose healthy member + reserve slot -> 503 if none
      8. request deadline (proxy.request_timeout)
@@ -342,9 +343,9 @@ The implemented lifecycle is in section 2.1. Later phases insert into it:
   -> completion accounting -> metrics + logging
 ```
 
-1. **Authentication** (Phase 3): API key checked with constant-time comparison; failures never
+1. **Authentication** (Phase 3A): API key checked with constant-time comparison; failures never
    reveal whether a key exists.
-2. **Rate limiting** (Phase 3): per-identity token bucket (section 8).
+2. **Rate limiting** (Phase 3A): per-identity token bucket (section 8).
 3. **Selection and reservation** (Phase 2): balancer picks an eligible upstream and increments
    its in-flight counter in one atomic step (section 6). Implemented for pooled routes; fixed
    routes preserve their original semantics.
@@ -372,7 +373,7 @@ Each package owns its state and exposes methods, not fields.
 Rules for all goroutines: owned by a component, started with a `context`, stopped by cancelling
 it, and covered by a test that checks it exits.
 
-## 7. Load balancing and health checks [Phase 2, verification pending]
+## 7. Load balancing and health checks [Phase 2 verified]
 
 - A route names one fixed upstream or a configured pool. Pool membership and proxy targets
   are immutable; routes referencing one pool share its health, cursor and active counters.
@@ -395,17 +396,22 @@ it, and covered by a test that checks it exits.
 - Circuit breakers (Phase 3) will observe real request outcomes separately from health.
   Weighted selection, health thresholds and passive health are not in this phase.
 
-## 8. Rate limiting [Planned]
+## 8. Rate limiting [Phase 3A implementation, verification pending]
 
-In-memory token bucket, one per identity (API key, else client IP). Refill is computed from
-elapsed time on access, with no per-bucket goroutine. The identity map is capped and evicts idle
-entries. Client IP comes from the TCP peer unless the peer is a configured trusted proxy
-(section 9). Redis-backed shared limiting is an optional capability of Phase 5; the gateway must run
-fully without Redis.
+Each matched route may opt into a process-local token bucket per identity (authenticated key
+index, else canonical TCP peer IP). A configured key is scoped to one route's quota. Forwarded
+headers never participate. Policy is not inherited across prefixes. Refill is computed under one
+mutex from monotonic elapsed time, using integer credit (one token = one billion units).
+Map entries and LRU order are bounded; at capacity only a fully refilled oldest entry may be
+evicted, otherwise a new identity gets 429. No timer workers, no per-client cleanup goroutines,
+and no token refunds. The aggregate configured capacity is bounded at 65536. Rate limiting
+runs before request-body buffering and pool reservation. The limiter is not shared across
+processes and does not bound connection counts or authentication attempts. Shared Redis
+limiting remains planned, as does trusted-proxy mode.
 
 ## 9. Security model
 
-**Implemented (Phase 1):**
+**Implemented (Phases 1–3A; Phase 3A verification pending):**
 
 - **Open proxy / SSRF**: upstream URLs come only from operator configuration, are validated at
   load, and are fixed per route. Nothing in a request (path, query, headers, `Host`, absolute-form
@@ -431,10 +437,14 @@ fully without Redis.
 - **Health output**: static body, no host or config data. [Implemented]
 - **Loopback default bind**; the demo mock upstream also binds to loopback. [Implemented]
 
-**Planned:**
+- **Route authentication**: optional allow-list of environment variable names, resolved before
+  the listener opens. Store only SHA-256 digests in policy state; compare every digest using
+  fixed-length constant-time comparisons. Invalid, missing and ambiguous header values return
+  the same 401. The accepted credential header is consumed before proxying; no raw credentials
+  are included in policy error responses. Keys should be generated randomly and supplied via
+  the environment. Restart to rotate. This is not a password hashing scheme or TLS substitute.
 
-- **Secrets**: API keys stored hashed in configuration; never logged; redacted in any dump. No
-  credentials in example files.
+**Planned:**
 - **Admin surface**: reserved prefix only, loopback-bound by default, not exposed through routes.
 - **Trusted proxies**: an explicit list of peers whose forwarding headers may be honoured.
 
@@ -490,8 +500,8 @@ supervisor authorization.
 |---|---|---|
 | 0 | Architecture, requirements, repository foundation and development environment | Approved; owner pushed it to GitHub (owner-reported CI #1 success) |
 | 1 | Core HTTP reverse proxy, routing and mock upstream services | Verified on owner Windows and GitHub Actions CI #3 |
-| 2 | Concurrent load balancing and upstream health management | Implementation awaiting verification |
-| 3 | Authentication, rate limiting, circuit breakers and reliability policies | Not started |
+| 2 | Concurrent load balancing and upstream health management | Owner Windows tests, manual tests and CI #4 passed |
+| 3 | Authentication, rate limiting, circuit breakers and reliability policies | 3A authentication/rate limiting awaiting verification; 3B breakers not started |
 | 4 | Metrics, logging and monitoring dashboard | Not started |
 | 5 | Distributed functionality, concurrency verification, security review, failure simulation and benchmarking | Not started |
 | 6 | Deployment, public documentation and release | Not started |
@@ -499,7 +509,7 @@ supervisor authorization.
 
 Each phase needs explicit authorization after supervisor review.
 
-## 13. Known limitations (Phase 2)
+## 13. Known limitations (Phase 3A)
 
 - Pool health is sampled, not instantaneous. No cross-backend retries, passive health or weighted selection.
 - No root catch-all route, no per-route method filtering, no upstream base paths.
@@ -511,7 +521,7 @@ Each phase needs explicit authorization after supervisor review.
 - Log classes are heuristic; raw errors are deliberately not available in logs.
 - No WebSocket or other upgrades; upstream traffic is HTTP/1.1.
 - The listener is plain HTTP; TLS termination belongs in front of the gateway for now.
-- No authentication, rate limiting, circuit breakers, metrics or access logs.
+- No circuit breakers, metrics or access logs. Rate limits are local to one process; no trusted proxies.
 - Only the listed forwarding headers are scrubbed; `X-Forwarded-Host` is not generated.
 - `OPTIONS *` is answered by `net/http` itself and never forwarded.
-- Phase 2 has not been compiled or tested in the current environment; see PROJECT_STATE.md.
+- Phase 3A has not been compiled or tested in the current environment; see PROJECT_STATE.md.

@@ -101,10 +101,12 @@ type HealthCheck struct {
 
 // Route selects exactly one fixed upstream or named pool.
 type Route struct {
-	PathPrefix   string `json:"path_prefix"`
-	Upstream     string `json:"upstream"`
-	UpstreamPool string `json:"upstream_pool"`
-	StripPrefix  bool   `json:"strip_prefix"`
+	PathPrefix   string     `json:"path_prefix"`
+	Upstream     string     `json:"upstream"`
+	UpstreamPool string     `json:"upstream_pool"`
+	StripPrefix  bool       `json:"strip_prefix"`
+	APIKeyEnvs   []string   `json:"api_key_envs"`
+	RateLimit    *RateLimit `json:"rate_limit"`
 }
 
 // Duration is a time.Duration written in JSON as a Go duration string.
@@ -266,7 +268,7 @@ func strictValue(dec *json.Decoder, path string) error {
 
 // validate checks every section, then the rules that span sections.
 func (c Config) validate() error {
-	errs := []error{c.Server.validate(), c.Proxy.validate(), validateRouting(c.Upstreams, c.UpstreamPools, c.Routes), c.HealthCheck.validate()}
+	errs := []error{c.Server.validate(), c.Proxy.validate(), validateRouting(c.Upstreams, c.UpstreamPools, c.Routes), c.HealthCheck.validate(), validatePolicies(c.Routes)}
 	// A 504 can only be delivered if the whole request, body read plus upstream
 	// call, finishes before net/http's write deadline: read + request < write.
 	// Only enforced when there are routes, so health-only configurations keep
