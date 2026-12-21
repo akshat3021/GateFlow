@@ -1,0 +1,13 @@
+{
+  "upstreams": [
+    {
+      "name": "users",
+      "url": "http://127.0.0.1:9001",
+      "circuit_breaker": {"failure_threshold": 2, "open_timeout": "15s"}
+    }
+  ],
+  "routes": [
+    {"path_prefix": "/api/breaker", "upstream": "users", "strip_prefix": true}
+  ],
+  "proxy": {"request_timeout": "2s", "response_header_timeout": "2s"}
+}

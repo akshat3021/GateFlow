@@ -21,7 +21,7 @@ upstreams, and anything requiring a database.
 GateFlow is not described as distributed, production-ready or high-performance. Those words need
 recorded evidence (multi-instance tests, load benchmarks).
 
-## 2. Implemented architecture (Phases 0-3A) [Phase 3A verification pending]
+## 2. Implemented architecture (Phases 0-3B) [Phase 3B verification pending]
 
 ```text
 cmd/gateflow        entry point: flags, wiring, signal handling
@@ -366,7 +366,7 @@ Each package owns its state and exposes methods, not fields.
 | Upstream pool, in-flight counters | `gateway.pool` | Selection and reservation happen under one lock; all routes using the same pool see the same counters. |
 | In-flight counter release | proxy handler | One `defer release()` created at reservation time; runs on success, error, panic and client cancellation. Release is idempotent. |
 | Health status | `gateway.pool` and gateway workers | One goroutine per pool membership, started with a context and joined on shutdown. Status is protected by the selection lock. |
-| Circuit breaker | `breaker` | State machine closed → open → half-open under a mutex. Half-open admits at most N concurrent probes; extra requests fail fast. Transitions are timestamp-driven, with no timer goroutines. |
+| Circuit breaker | `gateway.breaker` | One mutex-protected state per opted-in upstream name, shared across routes and pools. One request reserves half-open; generation guards stale completions. |
 | Rate-limit buckets | `ratelimit` | Map keyed by identity, sharded or mutex-protected, with a hard cap and idle eviction so memory is bounded under key-churn attacks. |
 | Metrics | `metrics` | Atomic counters and fixed bucket histograms; label values drawn from a closed set (route name, status class), never raw paths or client input. |
 
@@ -393,10 +393,34 @@ it, and covered by a test that checks it exits.
 - Health is necessarily stale between probes; selection may still encounter a failed member
   and return 502 or 504. All-ineligible pools yield 503, independent of process liveness.
   No gateway-level retry or reselection of failed requests is performed.
-- Circuit breakers (Phase 3) will observe real request outcomes separately from health.
+- Circuit breakers (Phase 3B) observe request outcomes separately from health (section 7.1).
   Weighted selection, health thresholds and passive health are not in this phase.
 
-## 8. Rate limiting [Phase 3A implementation, verification pending]
+### 7.1 Upstream circuit breakers [Phase 3B implementation, verification pending]
+
+A named upstream optionally declares `circuit_breaker.failure_threshold` and
+`open_timeout`. All fixed routes and pooled memberships with that name share one state;
+different names do not share state. Active health is independent and only controls pooled
+eligibility. The lock order is pool then breaker; breaker completion never acquires a pool
+lock. Selection uses a hint and then atomic breaker admission; a raced-out member is skipped
+for this selection. Least Connections and Round Robin retain their existing accounting.
+
+Closed counts consecutive pre-header transport failures, request deadlines and upstream
+5xx response headers, in completion order. Non-5xx final headers reset the count. Client
+cancellation before headers is neutral. Reaching the threshold opens the circuit for its
+configured duration. Open circuits reject traffic; after expiry the first eligible request
+reserves the single half-open trial. Successful headers close the circuit; failed or
+inconclusive trials reopen it for a fresh cooldown. Generations invalidate completions from
+older states. Proxy hooks resolve attempts before forwarding headers, and a deferred neutral
+completion handles cancellation or panic. The trial covers the exchange through response
+headers, not streaming the entire body; later response-copy failures are logged but do not
+affect the breaker. No timer goroutines or cross-backend retries are introduced.
+
+A circuit-open fixed route returns 503. A pool returns 503 when no healthy, breaker-eligible
+member can be reserved. Original 5xx/502/504 responses remain unchanged for admitted requests.
+No health probe can override a breaker or count as a trial.
+
+## 8. Rate limiting [Phase 3A verified]
 
 Each matched route may opt into a process-local token bucket per identity (authenticated key
 index, else canonical TCP peer IP). A configured key is scoped to one route's quota. Forwarded
@@ -411,7 +435,7 @@ limiting remains planned, as does trusted-proxy mode.
 
 ## 9. Security model
 
-**Implemented (Phases 1–3A; Phase 3A verification pending):**
+**Implemented (Phases 1–3B; Phase 3B verification pending):**
 
 - **Open proxy / SSRF**: upstream URLs come only from operator configuration, are validated at
   load, and are fixed per route. Nothing in a request (path, query, headers, `Host`, absolute-form
@@ -460,7 +484,7 @@ Current and planned:
   replayable bodies, remaining deadline and whether response bytes were already sent, and must
   be documented against Go's own transport retries (section 2.5).
 - **`503`** when no pooled member is eligible (Phase 2) or body-buffer capacity is exhausted.
-  Breaker-open responses remain planned for Phase 3.
+  Open breakers and occupied half-open trials are also ineligible (Phase 3B).
 - **Graceful shutdown**: stop accepting, drain in-flight requests until `shutdown_timeout`, force
   close the remaining connections, rely on request-context cancellation to stop handlers and
   upstream calls, join gateway-owned goroutines (health checkers), then exit. Stages and their
@@ -501,7 +525,7 @@ supervisor authorization.
 | 0 | Architecture, requirements, repository foundation and development environment | Approved; owner pushed it to GitHub (owner-reported CI #1 success) |
 | 1 | Core HTTP reverse proxy, routing and mock upstream services | Verified on owner Windows and GitHub Actions CI #3 |
 | 2 | Concurrent load balancing and upstream health management | Owner Windows tests, manual tests and CI #4 passed |
-| 3 | Authentication, rate limiting, circuit breakers and reliability policies | 3A authentication/rate limiting awaiting verification; 3B breakers not started |
+| 3 | Authentication, rate limiting, circuit breakers and reliability policies | 3A verified on Windows and CI #5; 3B breakers awaiting verification |
 | 4 | Metrics, logging and monitoring dashboard | Not started |
 | 5 | Distributed functionality, concurrency verification, security review, failure simulation and benchmarking | Not started |
 | 6 | Deployment, public documentation and release | Not started |
@@ -509,7 +533,7 @@ supervisor authorization.
 
 Each phase needs explicit authorization after supervisor review.
 
-## 13. Known limitations (Phase 3A)
+## 13. Known limitations (Phase 3B)
 
 - Pool health is sampled, not instantaneous. No cross-backend retries, passive health or weighted selection.
 - No root catch-all route, no per-route method filtering, no upstream base paths.
@@ -521,7 +545,8 @@ Each phase needs explicit authorization after supervisor review.
 - Log classes are heuristic; raw errors are deliberately not available in logs.
 - No WebSocket or other upgrades; upstream traffic is HTTP/1.1.
 - The listener is plain HTTP; TLS termination belongs in front of the gateway for now.
-- No circuit breakers, metrics or access logs. Rate limits are local to one process; no trusted proxies.
+- No metrics or access logs. Rate limits and breaker state are local to one process; no trusted proxies.
+- Breakers observe header outcomes, not failures after response streaming starts. No application retries.
 - Only the listed forwarding headers are scrubbed; `X-Forwarded-Host` is not generated.
 - `OPTIONS *` is answered by `net/http` itself and never forwarded.
-- Phase 3A has not been compiled or tested in the current environment; see PROJECT_STATE.md.
+- Phase 3B has not been compiled or tested in the current environment; see PROJECT_STATE.md.

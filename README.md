@@ -3,10 +3,10 @@
 GateFlow is a lightweight API gateway written in Go, built as a learning and portfolio project.
 It routes HTTP requests by path prefix to fixed upstream services or load-balanced pools.
 
-> **Status: Phase 3A implementation awaiting verification.** Phase 2 passed owner-reported
-> Windows tests, manual failover/recovery and GitHub Actions. Phase 3A adds optional per-route
-> API-key authentication and local rate limiting. Circuit breakers, metrics and benchmarking
-> remain future work. Do not expose this development gateway to untrusted networks.
+> **Status: Phase 3B implementation awaiting verification.** Phase 3A passed owner-reported
+> Windows tests, manual authentication/rate-limiting tests and GitHub Actions. Phase 3B adds
+> opt-in upstream circuit breakers. Metrics and benchmarking remain future work. This is a
+> learning gateway; do not expose it to untrusted networks.
 > See [ARCHITECTURE.md](ARCHITECTURE.md) and [PROJECT_STATE.md](PROJECT_STATE.md).
 
 ## What works today
@@ -22,8 +22,9 @@ It routes HTTP requests by path prefix to fixed upstream services or load-balanc
 - Round-robin and least-connections selection across named pools; active health probes exclude
   unavailable members and restore recovered members.
 - Optional route API-key authentication (environment-supplied credentials) and bounded per-client token buckets.
+- Optional circuit breakers per named upstream, shared across routes and pools.
 - Failure logs carry only a fixed error class and safe metadata, never raw error text.
-- Clear failure semantics: 400, 401, 404, 408, 413, 429, 501, 502, 503 (body-buffer capacity or no healthy pool member), 504.
+- Clear failure semantics: 400, 401, 404, 408, 413, 429, 501, 502, 503 (body-buffer capacity, no eligible pool member or open circuit), 504.
 - `GET /healthz` liveness endpoint, structured JSON logs, graceful shutdown.
 - `mock-upstream`, a small demonstration service for trying it all out.
 
@@ -258,3 +259,29 @@ in the `GATEFLOW_DEMO_KEY` environment variable before starting GateFlow with th
 start the mock upstream on port 9001 as in the earlier demo. Without that variable startup
 fails. The listener uses cleartext HTTP for loopback development; do not send real credentials
 over an untrusted connection. Authentication alone is not a complete abuse-defense strategy.
+
+## Circuit breakers (Phase 3B)
+
+Each upstream may opt into a `circuit_breaker` object with required fields
+`failure_threshold` (1–1000 consecutive failures) and `open_timeout` (100ms–1h duration).
+Without the object, existing behavior is unchanged. The state is shared for a named upstream
+across fixed routes and pools (different names have independent state).
+
+- Closed: admit normal traffic; upstream 5xx responses, transport errors and request deadlines
+  before response headers count as failures. Non-5xx final response headers reset the count.
+  A client cancellation before headers is neutral. Outcomes are applied in completion order.
+- Open: fail fast with 503 for fixed routes; pools skip the member and can select another
+  healthy, eligible member. No failed request is replayed.
+- Half-open: after cooldown, the next eligible request reserves the sole recovery trial.
+  Non-5xx headers close the breaker; failure or an inconclusive trial starts a fresh cooldown.
+  Stale completions from an older state cannot change the current state.
+
+Breaker decisions are based on response headers or an error before headers, not on later body
+streaming failures. Active health probes remain separate: they do not close or open breakers.
+A pool member must pass active health and breaker eligibility. State is local and resets on
+restart. The liveness endpoint is unaffected.
+
+For the local mock on port 9001, use `configs/breaker-demo.json`. Two immediate requests to
+`/api/breaker/42?status=500` return the upstream's 500; a normal request during the following
+15-second cooldown returns 503. A normal request after cooldown is the recovery trial and
+should return 200. GateFlow logs only configured upstream name and breaker state on transition.

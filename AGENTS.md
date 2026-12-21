@@ -9,7 +9,9 @@ GateFlow is a lightweight API gateway and traffic manager written in Go, built a
 project to demonstrate reverse proxying, concurrency, load balancing, health monitoring, rate
 limiting, fault tolerance, security, observability and performance engineering.
 
-Current status and the next permitted action live in `PROJECT_STATE.md`. Target design lives in
+For a new chat or collaborator, read `PROJECT_HANDOFF.md` first, then reconcile its
+checkpoint with current Git/source and `PROJECT_STATE.md`. Respect the owner's pause or phase
+authorization; do not assume historical verification is current. Target design lives in
 `ARCHITECTURE.md`.
 
 ## Phase authorization

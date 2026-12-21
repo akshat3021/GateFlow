@@ -47,6 +47,7 @@ type route struct {
 	pool     *pool
 	members  []*route
 	policy   *routePolicy
+	breaker  *breaker
 }
 
 // Gateway is an http.Handler with immutable routes and synchronized runtime state.
@@ -77,12 +78,16 @@ func New(cfg config.Config, log *slog.Logger) (*Gateway, error) {
 		budget:    &budget{limit: p.MaxBufferedBodyBytes},
 	}
 	targets := make(map[string]*url.URL, len(cfg.Upstreams))
+	breakers := make(map[string]*breaker)
 	for _, u := range cfg.Upstreams {
 		t, err := config.ParseUpstreamURL(u.URL)
 		if err != nil {
 			return nil, fmt.Errorf("upstream %q: %w", u.Name, err)
 		}
 		targets[u.Name] = t
+		if u.CircuitBreaker != nil {
+			breakers[u.Name] = newBreaker(u.Name, *u.CircuitBreaker, log)
+		}
 	}
 	pools := make(map[string]*pool, len(cfg.UpstreamPools))
 	for _, spec := range cfg.UpstreamPools {
@@ -92,7 +97,7 @@ func New(cfg config.Config, log *slog.Logger) (*Gateway, error) {
 			if !ok {
 				return nil, fmt.Errorf("pool %q: unknown upstream %q", spec.Name, name)
 			}
-			p.members = append(p.members, member{name: name, target: t})
+			p.members = append(p.members, member{name: name, target: t, breaker: breakers[name]})
 		}
 		pools[spec.Name] = p
 		g.pools = append(g.pools, p)
@@ -137,6 +142,7 @@ func New(cfg config.Config, log *slog.Logger) (*Gateway, error) {
 				return nil, fmt.Errorf("route %q: unknown upstream %q", r.PathPrefix, r.Upstream)
 			}
 			rt.upstream, rt.target = r.Upstream, t
+			rt.breaker = breakers[r.Upstream]
 			rt.proxy = g.newProxy(rt)
 		}
 		g.routes = append(g.routes, rt)
@@ -284,14 +290,33 @@ func (g *Gateway) forward(w http.ResponseWriter, r *http.Request, rt *route, t t
 		return
 	}
 	defer release()
+	var attempt *breakerAttempt
 	if rt.pool != nil {
-		i, done, ok := rt.pool.acquire()
+		i, done, selected, ok := rt.pool.acquire()
 		if !ok {
-			http.Error(w, "no healthy upstream", http.StatusServiceUnavailable)
+			message := "no healthy upstream"
+			for i := range rt.pool.members {
+				if rt.pool.members[i].breaker != nil {
+					message = "no eligible upstream"
+					break
+				}
+			}
+			http.Error(w, message, http.StatusServiceUnavailable)
 			return
 		}
 		defer done()
+		attempt = selected
 		rt = rt.members[i]
+	} else {
+		var ok bool
+		attempt, ok = rt.breaker.acquire()
+		if !ok {
+			http.Error(w, "upstream temporarily unavailable", http.StatusServiceUnavailable)
+			return
+		}
+	}
+	if attempt != nil {
+		defer attempt.finish()
 	}
 
 	// The deadline covers only the upstream phase. Body reading is bounded by
@@ -301,6 +326,9 @@ func (g *Gateway) forward(w http.ResponseWriter, r *http.Request, rt *route, t t
 	defer cancel()
 	raw, decoded := t.forwardPath(rt.strip, len(rt.segs))
 	ctx = context.WithValue(ctx, forwardKey{}, forwardPath{raw, decoded})
+	if attempt != nil {
+		ctx = context.WithValue(ctx, breakerAttemptKey{}, attempt)
+	}
 	rt.proxy.ServeHTTP(w, r.WithContext(ctx))
 }
 

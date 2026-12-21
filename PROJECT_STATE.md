@@ -1,6 +1,6 @@
 # PROJECT_STATE
 
-**Status: `PHASE_2_LOCALLY_VERIFIED_AWAITING_CI`**
+**Status: `PHASE_3B_LOCALLY_VERIFIED_AWAITING_CI`**
 
 **Next permitted action:** verify Phase 2 on Windows and CI, then review. Do not start Phase 3.
 

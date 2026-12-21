@@ -140,6 +140,7 @@ func (g *Gateway) errorHandler(rt *route) func(http.ResponseWriter, *http.Reques
 			g.log.Info("client canceled request", "route", rt.prefix, "upstream", rt.upstream, "method", safeMethod(r.Method))
 			panic(http.ErrAbortHandler)
 		}
+		observeAttempt(r.Context(), attemptFailure)
 		class := classify(err)
 		status, msg := http.StatusBadGateway, "bad gateway"
 		if class == classTimeout {
@@ -158,6 +159,11 @@ func (g *Gateway) trackBody(rt *route) func(*http.Response) error {
 	return func(res *http.Response) error {
 		method := ""
 		if res.Request != nil {
+			result := attemptSuccess
+			if res.StatusCode >= 500 {
+				result = attemptFailure
+			}
+			observeAttempt(res.Request.Context(), result)
 			method = res.Request.Method
 		}
 		res.Body = &trackedBody{ReadCloser: res.Body, onErr: func(err error) {

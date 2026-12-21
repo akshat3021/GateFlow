@@ -15,6 +15,7 @@ type member struct {
 	target  *url.URL
 	healthy bool
 	active  int
+	breaker *breaker
 }
 
 // pool owns all selection, health and reservation state. A lock makes health
@@ -27,36 +28,49 @@ type pool struct {
 	next      int
 }
 
-func (p *pool) acquire() (int, func(), bool) {
+func (p *pool) acquire() (int, func(), *breakerAttempt, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	best := -1
-	for offset := range p.members {
-		i := (p.next + offset) % len(p.members)
-		m := &p.members[i]
-		if !m.healthy {
+	var rejected map[int]bool
+	for {
+		best := -1
+		for offset := range p.members {
+			i := (p.next + offset) % len(p.members)
+			m := &p.members[i]
+			if !m.healthy || rejected[i] || !m.breaker.available() {
+				continue
+			}
+			if best < 0 || m.active < p.members[best].active {
+				best = i
+			}
+			if p.algorithm == config.RoundRobin {
+				break
+			}
+		}
+		if best < 0 {
+			return 0, nil, nil, false
+		}
+		attempt, ok := p.members[best].breaker.acquire()
+		if !ok {
+			// Another route/pool reserved this upstream after the hint.
+			// Exclude it for this selection only, and try another member.
+			if rejected == nil {
+				rejected = make(map[int]bool)
+			}
+			rejected[best] = true
 			continue
 		}
-		if best < 0 || m.active < p.members[best].active {
-			best = i
-		}
-		if p.algorithm == config.RoundRobin {
-			break
-		}
+		p.next = (best + 1) % len(p.members)
+		p.members[best].active++
+		var once sync.Once
+		return best, func() {
+			once.Do(func() {
+				p.mu.Lock()
+				p.members[best].active--
+				p.mu.Unlock()
+			})
+		}, attempt, true
 	}
-	if best < 0 {
-		return 0, nil, false
-	}
-	p.next = (best + 1) % len(p.members)
-	p.members[best].active++
-	var once sync.Once
-	return best, func() {
-		once.Do(func() {
-			p.mu.Lock()
-			p.members[best].active--
-			p.mu.Unlock()
-		})
-	}, true
 }
 
 func (p *pool) setHealth(i int, healthy bool) bool {

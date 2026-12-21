@@ -22,7 +22,7 @@ func testPool(algorithm string) *pool {
 func TestPoolSelection(t *testing.T) {
 	p := testPool(config.RoundRobin)
 	for _, want := range []int{0, 1, 0, 1} {
-		i, release, ok := p.acquire()
+		i, release, _, ok := p.acquire()
 		if !ok || i != want {
 			t.Fatalf("selection = %d, %v; want %d", i, ok, want)
 		}
@@ -30,17 +30,17 @@ func TestPoolSelection(t *testing.T) {
 		release() // idempotent
 	}
 	p.setHealth(0, false)
-	i, release, ok := p.acquire()
+	i, release, _, ok := p.acquire()
 	if !ok || i != 1 {
 		t.Fatalf("unhealthy member selected: %d, %v", i, ok)
 	}
 	release()
 	p.setHealth(1, false)
-	if _, _, ok := p.acquire(); ok {
+	if _, _, _, ok := p.acquire(); ok {
 		t.Fatal("all members unhealthy")
 	}
 	p.setHealth(0, true)
-	i, release, ok = p.acquire()
+	i, release, _, ok = p.acquire()
 	if !ok || i != 0 {
 		t.Fatal("recovered member not selected")
 	}
@@ -50,10 +50,10 @@ func TestPoolSelection(t *testing.T) {
 	}
 
 	p = testPool(config.LeastConnections)
-	_, a, _ := p.acquire()
-	_, b, _ := p.acquire()
+	_, a, _, _ := p.acquire()
+	_, b, _, _ := p.acquire()
 	a()
-	i, c, ok := p.acquire()
+	i, c, _, ok := p.acquire()
 	if !ok || i != 0 {
 		t.Fatal("least connections ignored active requests")
 	}
@@ -70,7 +70,7 @@ func TestConcurrentLeastConnections(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, release, ok := p.acquire()
+			_, release, _, ok := p.acquire()
 			if !ok {
 				t.Error("healthy pool returned no member")
 				return

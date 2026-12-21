@@ -76,8 +76,9 @@ type Proxy struct {
 
 // Upstream is a named backend with a fixed base URL.
 type Upstream struct {
-	Name string `json:"name"`
-	URL  string `json:"url"`
+	Name           string          `json:"name"`
+	URL            string          `json:"url"`
+	CircuitBreaker *CircuitBreaker `json:"circuit_breaker"`
 }
 
 // UpstreamPool names a set of backends sharing selection and health state.
@@ -388,6 +389,9 @@ func validateRouting(ups []Upstream, pools []UpstreamPool, routes []Route) error
 			errs = append(errs, fmt.Errorf("%s.name: duplicate upstream name %q", at, u.Name))
 		default:
 			names[u.Name] = true
+		}
+		if u.CircuitBreaker != nil {
+			errs = append(errs, u.CircuitBreaker.validate(at+".circuit_breaker"))
 		}
 		if _, err := ParseUpstreamURL(u.URL); err != nil {
 			errs = append(errs, fmt.Errorf("%s.url: %w", at, err))
