@@ -21,7 +21,7 @@ upstreams, and anything requiring a database.
 GateFlow is not described as distributed, production-ready or high-performance. Those words need
 recorded evidence (multi-instance tests, load benchmarks).
 
-## 2. Implemented architecture (Phases 0-3B) [Phase 3B verification pending]
+## 2. Implemented architecture (Phases 0-4A) [Phase 4A verification pending]
 
 ```text
 cmd/gateflow        entry point: flags, wiring, signal handling
@@ -349,8 +349,8 @@ The implemented lifecycle is in section 2.1. Later phases insert into it:
 3. **Selection and reservation** (Phase 2): balancer picks an eligible upstream and increments
    its in-flight counter in one atomic step (section 6). Implemented for pooled routes; fixed
    routes preserve their original semantics.
-4. **Completion accounting** (Phase 2/4): a single `defer` releases the reservation whatever the exit path. Outcome metrics are planned.
-5. **Metrics and logging** (Phase 4): bounded-cardinality labels; secrets redacted.
+4. **Completion accounting** (Phase 2/4): a single `defer` releases the reservation whatever the exit path. Outcome accounting is implemented when enabled.
+5. **Metrics and logging** (Phase 4A): optional bounded-cardinality labels and allow-listed fields.
 
 ## 5. Routing evolution [Planned]
 
@@ -368,7 +368,7 @@ Each package owns its state and exposes methods, not fields.
 | Health status | `gateway.pool` and gateway workers | One goroutine per pool membership, started with a context and joined on shutdown. Status is protected by the selection lock. |
 | Circuit breaker | `gateway.breaker` | One mutex-protected state per opted-in upstream name, shared across routes and pools. One request reserves half-open; generation guards stale completions. |
 | Rate-limit buckets | `ratelimit` | Map keyed by identity, sharded or mutex-protected, with a hard cap and idle eviction so memory is bounded under key-churn attacks. |
-| Metrics | `metrics` | Atomic counters and fixed bucket histograms; label values drawn from a closed set (route name, status class), never raw paths or client input. |
+| Metrics | `internal/gateway/metrics.go` | Synchronized counters and fixed bucket histograms; label values drawn from configuration or fixed outcomes, never raw paths or client input. |
 
 Rules for all goroutines: owned by a component, started with a `context`, stopped by cancelling
 it, and covered by a test that checks it exits.
@@ -396,7 +396,7 @@ it, and covered by a test that checks it exits.
 - Circuit breakers (Phase 3B) observe request outcomes separately from health (section 7.1).
   Weighted selection, health thresholds and passive health are not in this phase.
 
-### 7.1 Upstream circuit breakers [Phase 3B implementation, verification pending]
+### 7.1 Upstream circuit breakers [Phase 3B verified]
 
 A named upstream optionally declares `circuit_breaker.failure_threshold` and
 `open_timeout`. All fixed routes and pooled memberships with that name share one state;
@@ -435,7 +435,7 @@ limiting remains planned, as does trusted-proxy mode.
 
 ## 9. Security model
 
-**Implemented (Phases 1–3B; Phase 3B verification pending):**
+**Implemented (Phases 1–3B; Phase 3B verified):**
 
 - **Open proxy / SSRF**: upstream URLs come only from operator configuration, are validated at
   load, and are fixed per route. Nothing in a request (path, query, headers, `Host`, absolute-form
@@ -513,7 +513,7 @@ Current and planned:
 | In-memory rate limiting first | Simple, no infrastructure | Limits are per process only |
 | Module path `github.com/akshat3021/GateFlow` | Matches the owner's repository, so `go install` and imports work once pushed | Module paths are case-sensitive; imports must keep the capitalisation |
 | Reject `null` and repeated keys with a token-walk pass over the already-validated JSON | `encoding/json` silently keeps defaults for `null` and the last value for repeats; the pass is about 40 lines and needs no dependency | Document is scanned twice (it is capped at 1 MiB) |
-| No access logging yet | Full request logging and metrics are Phase 4 | Only failures and cancellations are logged |
+| Opt-in completion logs and metrics | No extra traffic accounting by default | Metrics require loopback listener |
 
 ## 12. Phase roadmap
 
@@ -525,15 +525,15 @@ supervisor authorization.
 | 0 | Architecture, requirements, repository foundation and development environment | Approved; owner pushed it to GitHub (owner-reported CI #1 success) |
 | 1 | Core HTTP reverse proxy, routing and mock upstream services | Verified on owner Windows and GitHub Actions CI #3 |
 | 2 | Concurrent load balancing and upstream health management | Owner Windows tests, manual tests and CI #4 passed |
-| 3 | Authentication, rate limiting, circuit breakers and reliability policies | 3A verified on Windows and CI #5; 3B breakers awaiting verification |
-| 4 | Metrics, logging and monitoring dashboard | Not started |
+| 3 | Authentication, rate limiting, circuit breakers and reliability policies | 3A verified on Windows and CI #5; 3B Windows checks, manual breaker demo and CI #6 green (owner evidence) |
+| 4 | Metrics, logging and monitoring dashboard | 4A candidate awaiting verification; 4B dashboard not started |
 | 5 | Distributed functionality, concurrency verification, security review, failure simulation and benchmarking | Not started |
 | 6 | Deployment, public documentation and release | Not started |
 | 7 | Resume integration and interview preparation | Not started |
 
 Each phase needs explicit authorization after supervisor review.
 
-## 13. Known limitations (Phase 3B)
+## 13. Known limitations (Phase 4A)
 
 - Pool health is sampled, not instantaneous. No cross-backend retries, passive health or weighted selection.
 - No root catch-all route, no per-route method filtering, no upstream base paths.
@@ -545,8 +545,46 @@ Each phase needs explicit authorization after supervisor review.
 - Log classes are heuristic; raw errors are deliberately not available in logs.
 - No WebSocket or other upgrades; upstream traffic is HTTP/1.1.
 - The listener is plain HTTP; TLS termination belongs in front of the gateway for now.
-- No metrics or access logs. Rate limits and breaker state are local to one process; no trusted proxies.
+- Metrics, rate limits and breaker state are local to one process; no trusted proxies. No dashboard yet.
 - Breakers observe header outcomes, not failures after response streaming starts. No application retries.
 - Only the listed forwarding headers are scrubbed; `X-Forwarded-Host` is not generated.
 - `OPTIONS *` is answered by `net/http` itself and never forwarded.
-- Phase 3B has not been compiled or tested in the current environment; see PROJECT_STATE.md.
+- Phase 4A has not been compiled or tested in the current environment; see PROJECT_STATE.md.
+
+
+## 14. Phase 4A observability contract
+
+`observability.metrics` and `observability.access_log` are independent opt-ins.
+Metrics require a numeric loopback listener and limit configuration to 256 routes
+and 256 named upstreams. `GET /_gateflow/metrics` (exact target, no query) is
+reserved; HEAD is allowed and other methods receive 405. No traffic passes
+through to an upstream on this path. All other reserved targets stay rejected.
+The endpoint is unauthenticated: a local proxy can expose it unintentionally.
+Keep it local. Access logs can be enabled independently on non-loopback listeners.
+
+- Counters count completed handler invocations, including liveness and rejected
+  requests. Requests rejected by net/http before handler entry are not counted.
+  Labels are configured prefixes, `/healthz` or `unmatched`, and one of
+  `2xx`, `3xx`, `4xx`, `5xx`, `other`, `aborted`. A panic is counted as
+  aborted even if a status was committed. These are handler outcomes, not
+  proof that every response byte reached the client.
+- The latency histogram is cumulative, measuring handler duration including
+  buffering, admission and forwarding. Fixed buckets: 5, 10, 25, 50, 100,
+  500 ms, 1 s, 5 s, and +Inf, with sum and count. Scrapes do not reset values.
+- Upstream attempts begin after successful selection/admission and count the
+  final gateway outcome, not raw upstream status. Pool health gauges report
+  each membership (initially false); circuit-state gauges are one-hot by
+  configured upstream. A cooldown-expired open circuit stays open until a
+  trial actually acquires it. Health and breaker snapshots may be from
+  slightly different instants than the traffic snapshot.
+- The response writer observes final status and preserves informational
+  responses and ResponseController flushing; it does not buffer response
+  bodies. Upgrades remain unsupported. Deferred completion accounting
+  preserves panic propagation. Raw client data is not logged or used for labels.
+- A mutex protects fixed statistics; scrapes clone the traffic snapshot
+  before rendering. Health and breaker states are read under their own locks,
+  never while holding the statistics lock. No workers, storage or dependencies
+  are introduced. Access log output is synchronous and can add latency;
+  load/performance impact is not measured yet.
+- Metrics have no persistence or cross-process aggregation. The dashboard,
+  distributed state and benchmarks remain separate future checkpoints.

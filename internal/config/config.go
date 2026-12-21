@@ -46,6 +46,13 @@ type Config struct {
 	Routes        []Route        `json:"routes"`
 	UpstreamPools []UpstreamPool `json:"upstream_pools"`
 	HealthCheck   HealthCheck    `json:"health_check"`
+	Observability Observability  `json:"observability"`
+}
+
+// Observability enables local metrics and sanitized request completion logs.
+type Observability struct {
+	Metrics   bool `json:"metrics"`
+	AccessLog bool `json:"access_log"`
 }
 
 // Server holds the HTTP listener settings.
@@ -270,6 +277,16 @@ func strictValue(dec *json.Decoder, path string) error {
 // validate checks every section, then the rules that span sections.
 func (c Config) validate() error {
 	errs := []error{c.Server.validate(), c.Proxy.validate(), validateRouting(c.Upstreams, c.UpstreamPools, c.Routes), c.HealthCheck.validate(), validatePolicies(c.Routes)}
+	if c.Observability.Metrics {
+		if len(c.Routes) > 256 || len(c.Upstreams) > 256 {
+			errs = append(errs, errors.New("observability.metrics: at most 256 routes and 256 upstreams are supported"))
+		}
+		host, _, _ := net.SplitHostPort(c.Server.ListenAddr)
+		ip, err := netip.ParseAddr(host)
+		if err != nil || !ip.IsLoopback() {
+			errs = append(errs, errors.New("observability.metrics: requires a numeric loopback server.listen_addr"))
+		}
+	}
 	// A 504 can only be delivered if the whole request, body read plus upstream
 	// call, finishes before net/http's write deadline: read + request < write.
 	// Only enforced when there are routes, so health-only configurations keep

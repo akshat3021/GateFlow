@@ -65,6 +65,9 @@ type Gateway struct {
 	cancelHealth    context.CancelFunc
 	healthWG        sync.WaitGroup
 	closed          bool
+	metrics         *metrics
+	accessLog       bool
+	breakers        map[string]*breaker
 }
 
 // New builds a Gateway from validated configuration. It opens no sockets.
@@ -76,6 +79,10 @@ func New(cfg config.Config, log *slog.Logger) (*Gateway, error) {
 		timeout:   p.RequestTimeout.Duration,
 		maxBody:   p.MaxRequestBodyBytes,
 		budget:    &budget{limit: p.MaxBufferedBodyBytes},
+	}
+	g.accessLog = cfg.Observability.AccessLog
+	if cfg.Observability.Metrics {
+		g.metrics = newMetrics(cfg)
 	}
 	targets := make(map[string]*url.URL, len(cfg.Upstreams))
 	breakers := make(map[string]*breaker)
@@ -89,6 +96,7 @@ func New(cfg config.Config, log *slog.Logger) (*Gateway, error) {
 			breakers[u.Name] = newBreaker(u.Name, *u.CircuitBreaker, log)
 		}
 	}
+	g.breakers = breakers
 	pools := make(map[string]*pool, len(cfg.UpstreamPools))
 	for _, spec := range cfg.UpstreamPools {
 		p := &pool{name: spec.Name, algorithm: spec.Algorithm}
@@ -198,6 +206,42 @@ func newTransport(p config.Proxy) *http.Transport {
 // requests whose path it considers unclean, and the gateway must reject them
 // instead of normalizing them.
 func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if g.metrics != nil && r.RequestURI == "/_gateflow/metrics" {
+		g.serveMetrics(w, r)
+		return
+	}
+	if g.metrics == nil && !g.accessLog {
+		g.dispatch(w, r, nil)
+		return
+	}
+	o := &observation{route: "unmatched"}
+	rw := &observedWriter{ResponseWriter: w}
+	start := time.Now()
+	if g.metrics != nil {
+		g.metrics.begin()
+	}
+	completed := false
+	defer func() {
+		elapsed := time.Since(start)
+		status := rw.status
+		if status == 0 && completed {
+			status = http.StatusOK
+		}
+		outcome := statusClass(status, completed)
+		if g.metrics != nil {
+			g.metrics.finish(o, outcome, elapsed)
+		}
+		if g.accessLog && g.log != nil {
+			g.log.Info("request complete", "route", o.route, "upstream", o.upstream,
+				"method", safeMethod(r.Method), "status", status, "outcome", outcome,
+				"duration_ms", float64(elapsed)/float64(time.Millisecond))
+		}
+	}()
+	g.dispatch(rw, r, o)
+	completed = true
+}
+
+func (g *Gateway) dispatch(w http.ResponseWriter, r *http.Request, o *observation) {
 	// Only origin-form targets ("/path?query") are served. CONNECT, absolute-form
 	// ("GET http://host/") and asterisk-form ("OPTIONS *") are proxy request forms.
 	if r.Method == http.MethodConnect || !strings.HasPrefix(r.RequestURI, "/") {
@@ -213,6 +257,9 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch t.segs[0] {
 	case "healthz":
 		if len(t.segs) == 1 {
+			if o != nil {
+				o.route = "/healthz"
+			}
 			healthz(w, r)
 			return
 		}
@@ -228,6 +275,9 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	if o != nil {
+		o.route = rt.prefix
+	}
 	if isUpgrade(r) {
 		http.Error(w, "protocol upgrades are not supported", http.StatusNotImplemented)
 		return
@@ -235,7 +285,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if rt.policy != nil && !rt.policy.admit(w, r) {
 		return
 	}
-	g.forward(w, r, rt, t)
+	g.forward(w, r, rt, t, o)
 }
 
 // match returns the route with the longest prefix of segs, or nil.
@@ -284,7 +334,7 @@ type forwardPath struct{ raw, decoded string }
 
 // forward applies the body policy and the request deadline, then hands the
 // request to the route's ReverseProxy.
-func (g *Gateway) forward(w http.ResponseWriter, r *http.Request, rt *route, t target) {
+func (g *Gateway) forward(w http.ResponseWriter, r *http.Request, rt *route, t target, o *observation) {
 	release, ok := g.bufferBody(w, r)
 	if !ok {
 		return
@@ -317,6 +367,13 @@ func (g *Gateway) forward(w http.ResponseWriter, r *http.Request, rt *route, t t
 	}
 	if attempt != nil {
 		defer attempt.finish()
+	}
+
+	if o != nil {
+		o.upstream = rt.upstream
+		if g.metrics != nil {
+			g.metrics.selectUpstream(o.upstream)
+		}
 	}
 
 	// The deadline covers only the upstream phase. Body reading is bounded by
@@ -415,6 +472,10 @@ func readBody(w http.ResponseWriter, body io.ReadCloser, declared, limit int64) 
 		size = declared
 	}
 	buf := make([]byte, size)
+	// Preserve net/http's private MaxBytesReader connection-close hook.
+	if observed, ok := w.(*observedWriter); ok {
+		w = observed.ResponseWriter
+	}
 	limited := http.MaxBytesReader(w, body, limit)
 	// Read directly so a clean EOF from the HTTP body is distinguishable from
 	// an underlying ErrUnexpectedEOF. ReadFull would conflate the two for a

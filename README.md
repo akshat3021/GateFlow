@@ -3,11 +3,11 @@
 GateFlow is a lightweight API gateway written in Go, built as a learning and portfolio project.
 It routes HTTP requests by path prefix to fixed upstream services or load-balanced pools.
 
-> **Status: Phase 3B implementation awaiting verification.** Phase 3A passed owner-reported
-> Windows tests, manual authentication/rate-limiting tests and GitHub Actions. Phase 3B adds
-> opt-in upstream circuit breakers. Metrics and benchmarking remain future work. This is a
-> learning gateway; do not expose it to untrusted networks.
+> **Status: Phase 4A candidate awaiting verification.** Phase 3B circuit breakers passed
+> owner-reported Windows tests and real-process checks; GitHub CI #6 is green.
+> Opt-in observability is implemented; dashboard and benchmarking remain future work.
 > See [ARCHITECTURE.md](ARCHITECTURE.md) and [PROJECT_STATE.md](PROJECT_STATE.md).
+> This is a learning gateway; do not expose it to untrusted networks.
 
 ## What works today
 
@@ -23,6 +23,7 @@ It routes HTTP requests by path prefix to fixed upstream services or load-balanc
   unavailable members and restore recovered members.
 - Optional route API-key authentication (environment-supplied credentials) and bounded per-client token buckets.
 - Optional circuit breakers per named upstream, shared across routes and pools.
+- Optional loopback-only Prometheus-format metrics and sanitized completion logs.
 - Failure logs carry only a fixed error class and safe metadata, never raw error text.
 - Clear failure semantics: 400, 401, 404, 408, 413, 429, 501, 502, 503 (body-buffer capacity, no eligible pool member or open circuit), 504.
 - `GET /healthz` liveness endpoint, structured JSON logs, graceful shutdown.
@@ -285,3 +286,26 @@ For the local mock on port 9001, use `configs/breaker-demo.json`. Two immediate 
 `/api/breaker/42?status=500` return the upstream's 500; a normal request during the following
 15-second cooldown returns 503. A normal request after cooldown is the recovery trial and
 should return 200. GateFlow logs only configured upstream name and breaker state on transition.
+
+
+## Observability (Phase 4A)
+
+Run a users mock on port 9001 and GateFlow with `configs/observability-demo.json`.
+Both observability options default to false. Metrics require a numeric loopback
+listener; there is no authentication for the local admin endpoint. Do not expose
+it through another proxy.
+
+```bat
+curl.exe -i http://127.0.0.1:8080/api/users/42
+curl.exe -i http://127.0.0.1:8080/nope
+curl.exe -sS http://127.0.0.1:8080/_gateflow/metrics
+```
+
+The scrape includes completed handler outcomes by configured route, cumulative
+latency buckets (seconds), active handlers, selected upstream attempts and active
+attempts, pool-member health and circuit state. Rate and latency quantiles can be
+derived externally from counter deltas and histogram buckets; no percentile is
+claimed from a single scrape. Metrics are process-local and reset on restart.
+The exact metrics path is excluded from accounting, and access logs omit raw
+paths, queries, client addresses, headers, bodies and raw errors. Dashboard work
+is deferred to Phase 4B.
