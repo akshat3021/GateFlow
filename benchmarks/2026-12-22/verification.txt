@@ -1,0 +1,33 @@
+F:\GateFlow>git apply --check "%USERPROFILE%\Downloads\gateflow-phase5c.patch"
+
+F:\GateFlow>git apply "%USERPROFILE%\Downloads\gateflow-phase5c.patch"
+
+F:\GateFlow>gofmt -w cmd internal
+
+F:\GateFlow>gofmt -l .
+
+F:\GateFlow>go vet ./...
+
+F:\GateFlow>go test -count=1 ./...
+?       github.com/akshat3021/GateFlow/cmd/gateflow     [no test files]
+ok      github.com/akshat3021/GateFlow/cmd/mock-upstream        4.320s
+ok      github.com/akshat3021/GateFlow/internal/config  1.335s
+ok      github.com/akshat3021/GateFlow/internal/gateway 8.558s
+ok      github.com/akshat3021/GateFlow/internal/server  2.700s
+
+F:\GateFlow>go test -race -count=1 ./...
+?       github.com/akshat3021/GateFlow/cmd/gateflow     [no test files]
+ok      github.com/akshat3021/GateFlow/cmd/mock-upstream        5.121s
+ok      github.com/akshat3021/GateFlow/internal/config  2.953s
+ok      github.com/akshat3021/GateFlow/internal/gateway 11.263s
+ok      github.com/akshat3021/GateFlow/internal/server  3.033s
+
+F:\GateFlow>go build ./...
+
+F:\GateFlow>git diff --check
+
+F:\GateFlow>go version
+go version go1.27.5 windows/amd64
+
+F:\GateFlow>echo %PROCESSOR_IDENTIFIER%
+Intel64 Family 6 Model 69 Stepping 1, GenuineIntel

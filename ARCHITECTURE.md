@@ -21,7 +21,7 @@ upstreams, and anything requiring a database.
 GateFlow is not described as distributed, production-ready or high-performance. Those words need
 recorded evidence (multi-instance tests, load benchmarks).
 
-## 2. Implemented architecture (Phases 0-5B) [Phase 5B verification pending]
+## 2. Implemented architecture (Phases 0-5B) [Phase 5C local benchmark evidence; CI pending]
 
 ```text
 cmd/gateflow        entry point: flags, wiring, signal handling
@@ -527,7 +527,7 @@ supervisor authorization.
 | 2 | Concurrent load balancing and upstream health management | Owner Windows tests, manual tests and CI #4 passed |
 | 3 | Authentication, rate limiting, circuit breakers and reliability policies | 3A verified on Windows and CI #5; 3B Windows checks, manual breaker demo and CI #6 green (owner evidence) |
 | 4 | Metrics, logging and monitoring dashboard | 4A approved (Windows tests, manual checks and CI #7 owner evidence); 4B Windows tests and CI #8 green; dashboard traffic demonstrated |
-| 5 | Distributed functionality, concurrency verification, security review, failure simulation and benchmarking | 5A verified on Windows, real Redis demo and CI #9; 5B candidate; 5C not started |
+| 5 | Distributed functionality, concurrency verification, security review, failure simulation and benchmarking | 5A verified on Windows, real Redis demo and CI #9; 5B verified on owner Windows and CI #10; 5C owner local checks and measurements passed; CI pending |
 | 6 | Deployment, public documentation and release | Not started |
 | 7 | Resume integration and interview preparation | Not started |
 
@@ -549,7 +549,7 @@ Each phase needs explicit authorization after supervisor review.
 - Breakers observe header outcomes, not failures after response streaming starts. No application retries.
 - Only the listed forwarding headers are scrubbed; `X-Forwarded-Host` is not generated.
 - `OPTIONS *` is answered by `net/http` itself and never forwarded.
-- Phase 5B Go checks are pending; see PHASE5B_REVIEW.md.
+- Phase 5C local performance measurements: see PERFORMANCE_REPORT.md; no production capacity claim.
 
 
 ## 14. Phase 4A observability contract
@@ -682,3 +682,19 @@ Tests exercise the admin Host boundary on real HTTP, public credential removal,
 concurrent auth/quota/metrics accounting, Redis slot exhaustion and cancellation,
 and opt-in concurrent shared quotas against a disposable Redis server.
 No new dependencies or performance claims. See [PHASE5B_REVIEW.md](PHASE5B_REVIEW.md).
+
+
+## 18. Phase 5C performance engineering
+
+No runtime dependency or data-plane behavior changes. The Go test harness
+runs an ephemeral loopback upstream, gateway and client in one process.
+A closed-loop matrix compares direct HTTP, proxy, metrics, memory/Redis
+admission, and both balancing algorithms at four concurrency levels.
+Successful and failed requests are counted separately; latency percentiles
+use successful complete responses. Redis is explicitly opt-in and uses a
+unique expiring namespace. Warm-up is excluded from measurement.
+
+The separate bounded sustained workload and standard Go allocation
+benchmarks complement the matrix. All allocation figures cover the entire
+in-process fixture, not gateway-only RSS. See BENCHMARKS.md for commands,
+measurement limitations and the acceptance protocol.

@@ -1,0 +1,15 @@
+goos: windows
+goarch: amd64
+pkg: github.com/akshat3021/GateFlow/internal/gateway
+cpu: Intel(R) Pentium(R) 3558U @ 1.70GHz
+BenchmarkPerformanceHTTP/direct-2         	    5038	    225052 ns/op	    6946 B/op	      80 allocs/op
+BenchmarkPerformanceHTTP/direct-2         	    6076	    234153 ns/op	    6932 B/op	      80 allocs/op
+BenchmarkPerformanceHTTP/direct-2         	    5479	    286063 ns/op	    6937 B/op	      80 allocs/op
+BenchmarkPerformanceHTTP/proxy-2          	    2658	    478586 ns/op	   48031 B/op	     185 allocs/op
+BenchmarkPerformanceHTTP/proxy-2          	    2674	    466035 ns/op	   48038 B/op	     186 allocs/op
+BenchmarkPerformanceHTTP/proxy-2          	    2346	    467172 ns/op	   48010 B/op	     186 allocs/op
+BenchmarkPerformanceHTTP/metrics-2        	    2466	    487203 ns/op	   48045 B/op	     186 allocs/op
+BenchmarkPerformanceHTTP/metrics-2        	    2403	    796331 ns/op	   48040 B/op	     186 allocs/op
+BenchmarkPerformanceHTTP/metrics-2        	    2547	    482031 ns/op	   48044 B/op	     187 allocs/op
+PASS
+ok  	github.com/akshat3021/GateFlow/internal/gateway	14.406s

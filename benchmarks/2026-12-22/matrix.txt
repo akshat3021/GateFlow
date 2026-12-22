@@ -1,0 +1,152 @@
+=== RUN   TestPerformanceMatrix
+    performance_test.go:265: PERF_ENV go=go1.27.5 os=windows arch=amd64 cpu=2 gomaxprocs=2 requests=800
+=== RUN   TestPerformanceMatrix/direct/c1
+    performance_test.go:281: PERF direct c=1 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":800},"seconds":0.3954057,"attempts_rps":2023.238410574253,"success_rps":2023.238410574253,"p50_ms":0,"p95_ms":1.5779,"p99_ms":7.4769}
+=== RUN   TestPerformanceMatrix/direct/c4
+    performance_test.go:281: PERF direct c=4 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":800},"seconds":0.2664389,"attempts_rps":3002.564565459473,"success_rps":3002.564565459473,"p50_ms":0,"p95_ms":4.3985,"p99_ms":21.5444}
+=== RUN   TestPerformanceMatrix/direct/c16
+    performance_test.go:281: PERF direct c=16 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":800},"seconds":0.2261186,"attempts_rps":3537.9663592468733,"success_rps":3537.9663592468733,"p50_ms":0.9996,"p95_ms":16.1678,"p99_ms":81.6504}
+=== RUN   TestPerformanceMatrix/direct/c32
+    performance_test.go:281: PERF direct c=32 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":800},"seconds":0.1669127,"attempts_rps":4792.924684580622,"success_rps":4792.924684580622,"p50_ms":4.9995,"p95_ms":15.4437,"p99_ms":36.1729}
+=== RUN   TestPerformanceMatrix/proxy/c1
+    performance_test.go:281: PERF proxy c=1 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":800},"seconds":0.4748189,"attempts_rps":1684.852898652518,"success_rps":1684.852898652518,"p50_ms":0.5358,"p95_ms":1.0192,"p99_ms":2.604}
+=== RUN   TestPerformanceMatrix/proxy/c4
+    performance_test.go:281: PERF proxy c=4 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":800},"seconds":0.4039136,"attempts_rps":1980.621598282405,"success_rps":1980.621598282405,"p50_ms":1.0015,"p95_ms":5.023,"p99_ms":19.3407}
+=== RUN   TestPerformanceMatrix/proxy/c16
+    performance_test.go:281: PERF proxy c=16 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":800},"seconds":0.4477658,"attempts_rps":1786.6482880112774,"success_rps":1786.6482880112774,"p50_ms":5.9963,"p95_ms":24.6763,"p99_ms":62.194}
+=== RUN   TestPerformanceMatrix/proxy/c32
+    performance_test.go:281: PERF proxy c=32 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":800},"seconds":0.3216101,"attempts_rps":2487.4840684418805,"success_rps":2487.4840684418805,"p50_ms":11.7714,"p95_ms":24.8341,"p99_ms":34.8958}
+=== RUN   TestPerformanceMatrix/metrics/c1
+    performance_test.go:281: PERF metrics c=1 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":800},"seconds":0.4848159,"attempts_rps":1650.1108977655229,"success_rps":1650.1108977655229,"p50_ms":0.544,"p95_ms":1.0183,"p99_ms":3.0133}
+=== RUN   TestPerformanceMatrix/metrics/c4
+    performance_test.go:281: PERF metrics c=4 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":800},"seconds":0.2549782,"attempts_rps":3137.52312942832,"success_rps":3137.52312942832,"p50_ms":0.9999,"p95_ms":3.9957,"p99_ms":6.1912}
+=== RUN   TestPerformanceMatrix/metrics/c16
+    performance_test.go:281: PERF metrics c=16 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":800},"seconds":0.2416773,"attempts_rps":3310.1991788223386,"success_rps":3310.1991788223386,"p50_ms":4.0003,"p95_ms":10.6097,"p99_ms":14.0024}
+=== RUN   TestPerformanceMatrix/metrics/c32
+    performance_test.go:281: PERF metrics c=32 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":800},"seconds":0.3099981,"attempts_rps":2580.6609782447053,"success_rps":2580.6609782447053,"p50_ms":11.0256,"p95_ms":23.2177,"p99_ms":30.3214}
+=== RUN   TestPerformanceMatrix/memory/c1
+    performance_test.go:281: PERF memory c=1 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":800},"seconds":0.5333759,"attempts_rps":1499.88029080429,"success_rps":1499.88029080429,"p50_ms":0.0277,"p95_ms":1.8715,"p99_ms":10.0359}
+=== RUN   TestPerformanceMatrix/memory/c4
+    performance_test.go:281: PERF memory c=4 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":800},"seconds":0.2244567,"attempts_rps":3564.161818292793,"success_rps":3564.161818292793,"p50_ms":0,"p95_ms":4.2254,"p99_ms":15.6251}
+=== RUN   TestPerformanceMatrix/memory/c16
+    performance_test.go:281: PERF memory c=16 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":800},"seconds":0.3003428,"attempts_rps":2663.623033413819,"success_rps":2663.623033413819,"p50_ms":4.0143,"p95_ms":20.5201,"p99_ms":24.2871}
+=== RUN   TestPerformanceMatrix/memory/c32
+    performance_test.go:281: PERF memory c=32 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":800},"seconds":0.2850526,"attempts_rps":2806.4995723596276,"success_rps":2806.4995723596276,"p50_ms":10.4046,"p95_ms":21.6143,"p99_ms":26.616}
+=== RUN   TestPerformanceMatrix/round_robin/c1
+    performance_test.go:281: PERF round_robin c=1 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":400,"b":400},"seconds":0.4256184,"attempts_rps":1879.6179864404357,"success_rps":1879.6179864404357,"p50_ms":0,"p95_ms":1.0708,"p99_ms":2.8548}
+=== RUN   TestPerformanceMatrix/round_robin/c4
+    performance_test.go:281: PERF round_robin c=4 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":400,"b":400},"seconds":0.241474,"attempts_rps":3312.986077176011,"success_rps":3312.986077176011,"p50_ms":1,"p95_ms":2.9592,"p99_ms":5.9196}
+=== RUN   TestPerformanceMatrix/round_robin/c16
+    performance_test.go:281: PERF round_robin c=16 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":400,"b":400},"seconds":0.2245989,"attempts_rps":3561.905245306188,"success_rps":3561.905245306188,"p50_ms":4.0005,"p95_ms":10.3718,"p99_ms":11.8443}
+=== RUN   TestPerformanceMatrix/round_robin/c32
+    performance_test.go:281: PERF round_robin c=32 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":400,"b":400},"seconds":0.2312923,"attempts_rps":3458.8267746051206,"success_rps":3458.8267746051206,"p50_ms":9.1436,"p95_ms":17.0945,"p99_ms":19.1229}
+=== RUN   TestPerformanceMatrix/least_connections/c1
+    performance_test.go:281: PERF least_connections c=1 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":400,"b":400},"seconds":0.3547457,"attempts_rps":2255.1365668421067,"success_rps":2255.1365668421067,"p50_ms":0,"p95_ms":1.0036,"p99_ms":10.0115}
+=== RUN   TestPerformanceMatrix/least_connections/c4
+    performance_test.go:281: PERF least_connections c=4 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":396,"b":404},"seconds":0.1913937,"attempts_rps":4179.865899452281,"success_rps":4179.865899452281,"p50_ms":0,"p95_ms":5.9631,"p99_ms":10.4757}
+=== RUN   TestPerformanceMatrix/least_connections/c16
+    performance_test.go:281: PERF least_connections c=16 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":403,"b":397},"seconds":0.2280444,"attempts_rps":3508.0887756945576,"success_rps":3508.0887756945576,"p50_ms":3.9984,"p95_ms":13.1655,"p99_ms":15.1701}
+=== RUN   TestPerformanceMatrix/least_connections/c32
+    performance_test.go:281: PERF least_connections c=32 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":393,"b":407},"seconds":0.2742334,"attempts_rps":2917.223066191062,"success_rps":2917.223066191062,"p50_ms":10.0912,"p95_ms":20.365,"p99_ms":28.8108}
+--- PASS: TestPerformanceMatrix (8.42s)
+    --- PASS: TestPerformanceMatrix/direct/c1 (0.40s)
+    --- PASS: TestPerformanceMatrix/direct/c4 (0.28s)
+    --- PASS: TestPerformanceMatrix/direct/c16 (0.43s)
+    --- PASS: TestPerformanceMatrix/direct/c32 (0.23s)
+    --- PASS: TestPerformanceMatrix/proxy/c1 (0.48s)
+    --- PASS: TestPerformanceMatrix/proxy/c4 (0.42s)
+    --- PASS: TestPerformanceMatrix/proxy/c16 (0.47s)
+    --- PASS: TestPerformanceMatrix/proxy/c32 (0.37s)
+    --- PASS: TestPerformanceMatrix/metrics/c1 (0.49s)
+    --- PASS: TestPerformanceMatrix/metrics/c4 (0.26s)
+    --- PASS: TestPerformanceMatrix/metrics/c16 (0.27s)
+    --- PASS: TestPerformanceMatrix/metrics/c32 (0.35s)
+    --- PASS: TestPerformanceMatrix/memory/c1 (0.54s)
+    --- PASS: TestPerformanceMatrix/memory/c4 (0.25s)
+    --- PASS: TestPerformanceMatrix/memory/c16 (0.33s)
+    --- PASS: TestPerformanceMatrix/memory/c32 (0.40s)
+    --- PASS: TestPerformanceMatrix/round_robin/c1 (0.44s)
+    --- PASS: TestPerformanceMatrix/round_robin/c4 (0.26s)
+    --- PASS: TestPerformanceMatrix/round_robin/c16 (0.26s)
+    --- PASS: TestPerformanceMatrix/round_robin/c32 (0.29s)
+    --- PASS: TestPerformanceMatrix/least_connections/c1 (0.37s)
+    --- PASS: TestPerformanceMatrix/least_connections/c4 (0.21s)
+    --- PASS: TestPerformanceMatrix/least_connections/c16 (0.26s)
+    --- PASS: TestPerformanceMatrix/least_connections/c32 (0.34s)
+=== RUN   TestPerformanceMatrix
+    performance_test.go:265: PERF_ENV go=go1.27.5 os=windows arch=amd64 cpu=2 gomaxprocs=2 requests=800
+=== RUN   TestPerformanceMatrix/direct/c1
+    performance_test.go:281: PERF direct c=1 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":800},"seconds":0.4429534,"attempts_rps":1806.059057228142,"success_rps":1806.059057228142,"p50_ms":0,"p95_ms":0.9999,"p99_ms":15.6236}
+=== RUN   TestPerformanceMatrix/direct/c4
+    performance_test.go:281: PERF direct c=4 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":800},"seconds":0.2275838,"attempts_rps":3515.1886909349437,"success_rps":3515.1886909349437,"p50_ms":0,"p95_ms":1.0014,"p99_ms":28.3585}
+=== RUN   TestPerformanceMatrix/direct/c16
+    performance_test.go:281: PERF direct c=16 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":800},"seconds":0.3929187,"attempts_rps":2036.0446066832656,"success_rps":2036.0446066832656,"p50_ms":0,"p95_ms":56.4067,"p99_ms":86.5007}
+=== RUN   TestPerformanceMatrix/direct/c32
+    performance_test.go:281: PERF direct c=32 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":800},"seconds":0.2180445,"attempts_rps":3668.975828328621,"success_rps":3668.975828328621,"p50_ms":3.4455,"p95_ms":30.2102,"p99_ms":43.0154}
+=== RUN   TestPerformanceMatrix/proxy/c1
+    performance_test.go:281: PERF proxy c=1 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":800},"seconds":1.4259461,"attempts_rps":561.0310235428955,"success_rps":561.0310235428955,"p50_ms":0.5406,"p95_ms":1.2309,"p99_ms":5.9813}
+=== RUN   TestPerformanceMatrix/proxy/c4
+    performance_test.go:281: PERF proxy c=4 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":800},"seconds":0.1842365,"attempts_rps":4342.244886328171,"success_rps":4342.244886328171,"p50_ms":0.9993,"p95_ms":2.028,"p99_ms":3.5309}
+=== RUN   TestPerformanceMatrix/proxy/c16
+    performance_test.go:281: PERF proxy c=16 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":800},"seconds":0.229263,"attempts_rps":3489.442256273363,"success_rps":3489.442256273363,"p50_ms":3.9982,"p95_ms":9.5398,"p99_ms":11.2403}
+=== RUN   TestPerformanceMatrix/proxy/c32
+    performance_test.go:281: PERF proxy c=32 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":800},"seconds":0.2367853,"attempts_rps":3378.588113366835,"success_rps":3378.588113366835,"p50_ms":9.3653,"p95_ms":14.9624,"p99_ms":18.0911}
+=== RUN   TestPerformanceMatrix/metrics/c1
+    performance_test.go:281: PERF metrics c=1 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":800},"seconds":0.452983,"attempts_rps":1766.0706913945996,"success_rps":1766.0706913945996,"p50_ms":0.5437,"p95_ms":1.1668,"p99_ms":2.1811}
+=== RUN   TestPerformanceMatrix/metrics/c4
+    performance_test.go:281: PERF metrics c=4 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":800},"seconds":0.2123835,"attempts_rps":3766.770959137598,"success_rps":3766.770959137598,"p50_ms":0.9994,"p95_ms":3.1862,"p99_ms":5.5443}
+=== RUN   TestPerformanceMatrix/metrics/c16
+    performance_test.go:281: PERF metrics c=16 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":800},"seconds":0.610014,"attempts_rps":1311.445311091221,"success_rps":1311.445311091221,"p50_ms":7.0544,"p95_ms":29.5765,"p99_ms":93.1153}
+=== RUN   TestPerformanceMatrix/metrics/c32
+    performance_test.go:281: PERF metrics c=32 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":800},"seconds":0.3252116,"attempts_rps":2459.936853420973,"success_rps":2459.936853420973,"p50_ms":10.8463,"p95_ms":25.1843,"p99_ms":40.0799}
+=== RUN   TestPerformanceMatrix/memory/c1
+    performance_test.go:281: PERF memory c=1 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":800},"seconds":0.4743375,"attempts_rps":1686.5628376419743,"success_rps":1686.5628376419743,"p50_ms":0.0629,"p95_ms":1.7511,"p99_ms":5.4201}
+=== RUN   TestPerformanceMatrix/memory/c4
+    performance_test.go:281: PERF memory c=4 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":800},"seconds":0.2629299,"attempts_rps":3042.636079046164,"success_rps":3042.636079046164,"p50_ms":0.9998,"p95_ms":3.0481,"p99_ms":4.4008}
+=== RUN   TestPerformanceMatrix/memory/c16
+    performance_test.go:281: PERF memory c=16 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":800},"seconds":0.2851046,"attempts_rps":2805.987697146942,"success_rps":2805.987697146942,"p50_ms":4.4534,"p95_ms":11.455,"p99_ms":27.9752}
+=== RUN   TestPerformanceMatrix/memory/c32
+    performance_test.go:281: PERF memory c=32 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":800},"seconds":0.2961247,"attempts_rps":2701.564577355418,"success_rps":2701.564577355418,"p50_ms":10.0145,"p95_ms":22.3859,"p99_ms":47.7531}
+=== RUN   TestPerformanceMatrix/round_robin/c1
+    performance_test.go:281: PERF round_robin c=1 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":400,"b":400},"seconds":0.5631355,"attempts_rps":1420.6172404332526,"success_rps":1420.6172404332526,"p50_ms":0.5553,"p95_ms":2.0046,"p99_ms":4.0019}
+=== RUN   TestPerformanceMatrix/round_robin/c4
+    performance_test.go:281: PERF round_robin c=4 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":400,"b":400},"seconds":0.2003033,"attempts_rps":3993.9431851597055,"success_rps":3993.9431851597055,"p50_ms":0.9997,"p95_ms":2.3139,"p99_ms":3.3502}
+=== RUN   TestPerformanceMatrix/round_robin/c16
+    performance_test.go:281: PERF round_robin c=16 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":400,"b":400},"seconds":0.2388758,"attempts_rps":3349.0207044832505,"success_rps":3349.0207044832505,"p50_ms":4.0021,"p95_ms":8.4174,"p99_ms":14.5485}
+=== RUN   TestPerformanceMatrix/round_robin/c32
+    performance_test.go:281: PERF round_robin c=32 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":400,"b":400},"seconds":0.2413536,"attempts_rps":3314.638770666773,"success_rps":3314.638770666773,"p50_ms":9.3517,"p95_ms":17.7641,"p99_ms":21.599}
+=== RUN   TestPerformanceMatrix/least_connections/c1
+    performance_test.go:281: PERF least_connections c=1 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":400,"b":400},"seconds":0.4083852,"attempts_rps":1958.9348487653324,"success_rps":1958.9348487653324,"p50_ms":0,"p95_ms":1.2324,"p99_ms":6.5295}
+=== RUN   TestPerformanceMatrix/least_connections/c4
+    performance_test.go:281: PERF least_connections c=4 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":401,"b":399},"seconds":0.371892,"attempts_rps":2151.162165359836,"success_rps":2151.162165359836,"p50_ms":1.0017,"p95_ms":6.0016,"p99_ms":10.8028}
+=== RUN   TestPerformanceMatrix/least_connections/c16
+    performance_test.go:281: PERF least_connections c=16 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":400,"b":400},"seconds":0.5420938,"attempts_rps":1475.7593612028031,"success_rps":1475.7593612028031,"p50_ms":5.066,"p95_ms":30.7548,"p99_ms":113.9972}
+=== RUN   TestPerformanceMatrix/least_connections/c32
+    performance_test.go:281: PERF least_connections c=32 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":389,"b":411},"seconds":0.4421911,"attempts_rps":1809.1725500581083,"success_rps":1809.1725500581083,"p50_ms":12.4688,"p95_ms":58.0544,"p99_ms":79.3725}
+--- PASS: TestPerformanceMatrix (10.28s)
+    --- PASS: TestPerformanceMatrix/direct/c1 (0.46s)
+    --- PASS: TestPerformanceMatrix/direct/c4 (0.23s)
+    --- PASS: TestPerformanceMatrix/direct/c16 (0.42s)
+    --- PASS: TestPerformanceMatrix/direct/c32 (0.30s)
+    --- PASS: TestPerformanceMatrix/proxy/c1 (1.52s)
+    --- PASS: TestPerformanceMatrix/proxy/c4 (0.19s)
+    --- PASS: TestPerformanceMatrix/proxy/c16 (0.27s)
+    --- PASS: TestPerformanceMatrix/proxy/c32 (0.28s)
+    --- PASS: TestPerformanceMatrix/metrics/c1 (0.46s)
+    --- PASS: TestPerformanceMatrix/metrics/c4 (0.22s)
+    --- PASS: TestPerformanceMatrix/metrics/c16 (0.74s)
+    --- PASS: TestPerformanceMatrix/metrics/c32 (0.37s)
+    --- PASS: TestPerformanceMatrix/memory/c1 (0.48s)
+    --- PASS: TestPerformanceMatrix/memory/c4 (0.27s)
+    --- PASS: TestPerformanceMatrix/memory/c16 (0.31s)
+    --- PASS: TestPerformanceMatrix/memory/c32 (0.33s)
+    --- PASS: TestPerformanceMatrix/round_robin/c1 (0.58s)
+    --- PASS: TestPerformanceMatrix/round_robin/c4 (0.22s)
+    --- PASS: TestPerformanceMatrix/round_robin/c16 (0.28s)
+    --- PASS: TestPerformanceMatrix/round_robin/c32 (0.32s)
+    --- PASS: TestPerformanceMatrix/least_connections/c1 (0.43s)
+    --- PASS: TestPerformanceMatrix/least_connections/c4 (0.40s)
+    --- PASS: TestPerformanceMatrix/least_connections/c16 (0.66s)
+    --- PASS: TestPerformanceMatrix/least_connections/c32 (0.54s)
+PASS
+ok  	github.com/akshat3021/GateFlow/internal/gateway	21.893s

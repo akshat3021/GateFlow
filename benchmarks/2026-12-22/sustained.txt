@@ -1,0 +1,5 @@
+=== RUN   TestPerformanceSustained
+    performance_test.go:353: PERF sustained c=16 sample_cap_reached=false {"attempts":34304,"successes":34304,"transport_or_body_errors":0,"statuses":{"200":34304},"successful_upstream_hits":{"a":34304},"seconds":15.104408,"attempts_rps":2271.125091430263,"success_rps":2271.125091430263,"p50_ms":4.0008,"p95_ms":15.5853,"p99_ms":58.6693}
+--- PASS: TestPerformanceSustained (15.15s)
+PASS
+ok  	github.com/akshat3021/GateFlow/internal/gateway	18.651s

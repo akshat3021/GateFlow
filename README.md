@@ -3,10 +3,12 @@
 GateFlow is a lightweight API gateway written in Go, built as a learning and portfolio project.
 It routes HTTP requests by path prefix to fixed upstream services or load-balanced pools.
 
-> **Status: Phase 5B security and concurrency candidate awaiting verification.**
-> Phase 5A passed owner-reported Windows checks, real Redis integration,
-> two-instance failure/recovery smoke tests and CI #9. See [PHASE5B_REVIEW.md](PHASE5B_REVIEW.md).
-> Benchmarking remains future work.
+> **Status: Phase 5C local benchmarks verified; CI pending.**
+> Phase 5B passed owner Windows checks, real Redis integration and CI #10.
+> On the owner’s two-core Pentium laptop, the 15.10-second local proxy run
+> completed 34,304 requests with zero failures (2,271 successful RPS; P95 15.59 ms).
+> This is loopback test evidence, not a production capacity claim.
+> See [PERFORMANCE_REPORT.md](PERFORMANCE_REPORT.md) and [BENCHMARKS.md](BENCHMARKS.md).
 > See [ARCHITECTURE.md](ARCHITECTURE.md) and [PROJECT_STATE.md](PROJECT_STATE.md).
 > This is a learning gateway; do not expose it to untrusted networks.
 

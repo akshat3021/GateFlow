@@ -1,0 +1,32 @@
+=== RUN   TestPerformanceMatrix
+    performance_test.go:265: PERF_ENV go=go1.27.5 os=windows arch=amd64 cpu=2 gomaxprocs=2 requests=800
+=== RUN   TestPerformanceMatrix/redis/c1
+    performance_test.go:281: PERF redis c=1 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":800},"seconds":10.9811984,"attempts_rps":72.85179366215621,"success_rps":72.85179366215621,"p50_ms":8.9835,"p95_ms":34.7462,"p99_ms":89.7032}
+=== RUN   TestPerformanceMatrix/redis/c4
+    performance_test.go:281: PERF redis c=4 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":800},"seconds":8.2510198,"attempts_rps":96.95771182127088,"success_rps":96.95771182127088,"p50_ms":30.5629,"p95_ms":105.1877,"p99_ms":200.3903}
+=== RUN   TestPerformanceMatrix/redis/c16
+    performance_test.go:281: PERF redis c=16 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":800},"seconds":6.771788,"attempts_rps":118.13718917367171,"success_rps":118.13718917367171,"p50_ms":112.5251,"p95_ms":281.9491,"p99_ms":434.7062}
+=== RUN   TestPerformanceMatrix/redis/c32
+    performance_test.go:281: PERF redis c=32 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":800},"seconds":5.0551989,"attempts_rps":158.25292255068342,"success_rps":158.25292255068342,"p50_ms":194.7623,"p95_ms":251.8899,"p99_ms":274.4082}
+--- PASS: TestPerformanceMatrix (31.88s)
+    --- PASS: TestPerformanceMatrix/redis/c1 (11.10s)
+    --- PASS: TestPerformanceMatrix/redis/c4 (8.32s)
+    --- PASS: TestPerformanceMatrix/redis/c16 (7.00s)
+    --- PASS: TestPerformanceMatrix/redis/c32 (5.46s)
+=== RUN   TestPerformanceMatrix
+    performance_test.go:265: PERF_ENV go=go1.27.5 os=windows arch=amd64 cpu=2 gomaxprocs=2 requests=800
+=== RUN   TestPerformanceMatrix/redis/c1
+    performance_test.go:281: PERF redis c=1 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":800},"seconds":5.6644657,"attempts_rps":141.23132566589643,"success_rps":141.23132566589643,"p50_ms":6.6418,"p95_ms":11.6664,"p99_ms":15.333}
+=== RUN   TestPerformanceMatrix/redis/c4
+    performance_test.go:281: PERF redis c=4 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":800},"seconds":4.9782364,"attempts_rps":160.69947983988868,"success_rps":160.69947983988868,"p50_ms":23.0512,"p95_ms":40.9932,"p99_ms":56.8725}
+=== RUN   TestPerformanceMatrix/redis/c16
+    performance_test.go:281: PERF redis c=16 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":800},"seconds":5.9889501,"attempts_rps":133.57933972433665,"success_rps":133.57933972433665,"p50_ms":109.0512,"p95_ms":206.256,"p99_ms":237.6245}
+=== RUN   TestPerformanceMatrix/redis/c32
+    performance_test.go:281: PERF redis c=32 {"attempts":800,"successes":800,"transport_or_body_errors":0,"statuses":{"200":800},"successful_upstream_hits":{"a":800},"seconds":4.8277503,"attempts_rps":165.70865315880152,"success_rps":165.70865315880152,"p50_ms":186.3511,"p95_ms":254.1858,"p99_ms":279.1336}
+--- PASS: TestPerformanceMatrix (22.14s)
+    --- PASS: TestPerformanceMatrix/redis/c1 (5.68s)
+    --- PASS: TestPerformanceMatrix/redis/c4 (5.03s)
+    --- PASS: TestPerformanceMatrix/redis/c16 (6.17s)
+    --- PASS: TestPerformanceMatrix/redis/c32 (5.26s)
+PASS
+ok  	github.com/akshat3021/GateFlow/internal/gateway	57.964s
