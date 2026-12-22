@@ -21,7 +21,7 @@ upstreams, and anything requiring a database.
 GateFlow is not described as distributed, production-ready or high-performance. Those words need
 recorded evidence (multi-instance tests, load benchmarks).
 
-## 2. Implemented architecture (Phases 0-5B) [Phase 5C local benchmark evidence; CI pending]
+## 2. Implemented architecture (Phases 0-5B) [Phase 5C accepted; Phase 6 candidate]
 
 ```text
 cmd/gateflow        entry point: flags, wiring, signal handling
@@ -527,8 +527,8 @@ supervisor authorization.
 | 2 | Concurrent load balancing and upstream health management | Owner Windows tests, manual tests and CI #4 passed |
 | 3 | Authentication, rate limiting, circuit breakers and reliability policies | 3A verified on Windows and CI #5; 3B Windows checks, manual breaker demo and CI #6 green (owner evidence) |
 | 4 | Metrics, logging and monitoring dashboard | 4A approved (Windows tests, manual checks and CI #7 owner evidence); 4B Windows tests and CI #8 green; dashboard traffic demonstrated |
-| 5 | Distributed functionality, concurrency verification, security review, failure simulation and benchmarking | 5A verified on Windows, real Redis demo and CI #9; 5B verified on owner Windows and CI #10; 5C owner local checks and measurements passed; CI pending |
-| 6 | Deployment, public documentation and release | Not started |
+| 5 | Distributed functionality, concurrency verification, security review, failure simulation and benchmarking | 5A verified on Windows, real Redis demo and CI #9; 5B verified on owner Windows and CI #10; 5C local checks, measurements and CI #11 passed |
+| 6 | Deployment, public documentation and release | Candidate packaging and smoke checks; publication pending |
 | 7 | Resume integration and interview preparation | Not started |
 
 Each phase needs explicit authorization after supervisor review.
@@ -698,3 +698,14 @@ The separate bounded sustained workload and standard Go allocation
 benchmarks complement the matrix. All allocation figures cover the entire
 in-process fixture, not gateway-only RSS. See BENCHMARKS.md for commands,
 measurement limitations and the acceptance protocol.
+
+## 19. Phase 6 release and deployment boundary
+
+The first proposed release is v0.1.0 under MIT. CI packages Windows and
+Linux AMD64 binaries with CGO disabled, source commit/build information,
+allowlisted configs and SHA-256 sidecars. Artifacts are smoke-tested from
+the ZIP on native runners and uploaded as candidate artifacts only; GitHub
+Release publication and repository visibility remain owner decisions.
+The release demo uses loopback with an embedded dashboard and two mock
+upstreams. No public hosted deployment, TLS termination, remote metrics
+or Redis HA is introduced. See DEPLOYMENT.md.

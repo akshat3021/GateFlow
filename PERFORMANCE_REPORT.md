@@ -2,8 +2,8 @@
 
 ## Verdict
 
-Phase 5C local verification and benchmark acceptance: **PASS**. CI for
-Phase 5C is pending. The owner supplied the complete raw outputs.
+Phase 5C local verification and benchmark acceptance: **PASS**. Owner
+GitHub Actions screenshot shows CI #11 green, commit 05b2b2c (1m11s). The owner supplied the complete raw outputs.
 All 56 matrix cells (7 scenarios × 4 concurrency levels × 2 repeats)
 and the sustained workload completed with only HTTP 200 responses:
 
@@ -136,5 +136,5 @@ Raw files: [matrix](benchmarks/2026-12-22/matrix.txt),
 [Redis](benchmarks/2026-12-22/redis.txt),
 [sustained](benchmarks/2026-12-22/sustained.txt),
 [allocation](benchmarks/2026-12-22/alloc.txt).
-This evidence update changes documentation only. Phase 5C CI must be
-green before Phase 6. No Redis optimization was attempted in this update.
+This evidence update changes documentation only. Phase 5C CI #11 was subsequently reported green; Phase 6 candidate work
+may proceed. No Redis optimization was attempted in this update.

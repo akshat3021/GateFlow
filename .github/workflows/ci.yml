@@ -3,6 +3,7 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
 
 permissions:
@@ -69,3 +70,22 @@ jobs:
 
       - name: Build
         run: go build ./...
+
+      - name: Package native release candidate
+        shell: pwsh
+        run: |
+          $target = if ($env:RUNNER_OS -eq 'Windows') { 'windows' } else { 'linux' }
+          $version = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { 'v0.1.0-rc.1' }
+          ./scripts/package-release.ps1 -Version $version -TargetOS $target
+          ./scripts/smoke-release.ps1 -Archive "dist/$version/gateflow-$version-$target-amd64.zip"
+
+      # Workflow artifacts are candidates, not automatic public releases.
+      - name: Upload verified package
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: gateflow-package-${{ matrix.os }}
+          path: |
+            dist/*/*.zip
+            dist/*/*.zip.sha256
+          if-no-files-found: error
+          retention-days: 14

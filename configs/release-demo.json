@@ -1,0 +1,16 @@
+{
+  "server": {"listen_addr": "127.0.0.1:8080"},
+  "proxy": {"request_timeout": "2s", "response_header_timeout": "2s"},
+  "observability": {"metrics": true, "access_log": true, "dashboard": true},
+  "health_check": {"path": "/healthz", "interval": "1s", "timeout": "500ms"},
+  "upstreams": [
+    {"name": "node-a", "url": "http://127.0.0.1:9001"},
+    {"name": "node-b", "url": "http://127.0.0.1:9002"}
+  ],
+  "upstream_pools": [
+    {"name": "demo", "algorithm": "round_robin", "upstreams": ["node-a", "node-b"]}
+  ],
+  "routes": [
+    {"path_prefix": "/api/demo", "upstream_pool": "demo", "strip_prefix": true}
+  ]
+}

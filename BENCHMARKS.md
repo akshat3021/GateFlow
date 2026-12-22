@@ -1,7 +1,7 @@
 # GateFlow performance engineering (Phase 5C)
 
 Status: owner benchmark measurements passed; see [PERFORMANCE_REPORT.md](PERFORMANCE_REPORT.md)
-for observed results, raw evidence and limitations. Phase 5C CI pending.
+for observed results, raw evidence and limitations. Phase 5C CI #11 green (owner screenshot).
 
 ## Workload and measurement contract
 
@@ -114,9 +114,9 @@ run the separate required race suite for correctness.
 | Phase 5C Go formatting/vet/test/race/build in implementation workspace | NOT RUN: compiler unavailable |
 | Phase 5C owner Windows gofmt/vet/test/race/build/diff | PASS |
 | Phase 5C matrix, sustained and allocation measurements | PASS (owner outputs; 79,104 measured matrix/sustained requests, zero failures) |
-| Phase 5C CI | NOT RUN |
+| Phase 5C CI | PASS (owner screenshot #11, commit 05b2b2c, 1m11s) |
 
 Owner screenshot shows Phase 5B main commit 7ecc1a0, CI #10 duration 1m25s;
 individual CI jobs and final manual security smoke were not separately
 observed. The measured results and repeated-run ranges are in PERFORMANCE_REPORT.md.
-Only proceed to Phase 6 after measurement review and green CI.
+Phase 5C accepted; Phase 6 release candidate verification is tracked in DEPLOYMENT.md.
