@@ -49,10 +49,11 @@ type Config struct {
 	Observability Observability  `json:"observability"`
 }
 
-// Observability enables local metrics and sanitized request completion logs.
+// Observability enables local metrics, the dashboard and sanitized completion logs.
 type Observability struct {
 	Metrics   bool `json:"metrics"`
 	AccessLog bool `json:"access_log"`
+	Dashboard bool `json:"dashboard"`
 }
 
 // Server holds the HTTP listener settings.
@@ -277,6 +278,9 @@ func strictValue(dec *json.Decoder, path string) error {
 // validate checks every section, then the rules that span sections.
 func (c Config) validate() error {
 	errs := []error{c.Server.validate(), c.Proxy.validate(), validateRouting(c.Upstreams, c.UpstreamPools, c.Routes), c.HealthCheck.validate(), validatePolicies(c.Routes)}
+	if c.Observability.Dashboard && !c.Observability.Metrics {
+		errs = append(errs, errors.New("observability.dashboard: requires observability.metrics"))
+	}
 	if c.Observability.Metrics {
 		if len(c.Routes) > 256 || len(c.Upstreams) > 256 {
 			errs = append(errs, errors.New("observability.metrics: at most 256 routes and 256 upstreams are supported"))

@@ -98,13 +98,14 @@ func (s *requestStats) record(outcome string, elapsed time.Duration) {
 // All series are initialized from configuration. No client data becomes a key.
 type metrics struct {
 	mu        sync.Mutex
+	startedAt time.Time
 	active    int64
 	routes    map[string]requestStats
 	upstreams map[string]requestStats
 }
 
 func newMetrics(cfg config.Config) *metrics {
-	m := &metrics{routes: make(map[string]requestStats), upstreams: make(map[string]requestStats)}
+	m := &metrics{startedAt: time.Now(), routes: make(map[string]requestStats), upstreams: make(map[string]requestStats)}
 	m.routes["unmatched"] = requestStats{}
 	m.routes["/healthz"] = requestStats{}
 	for _, r := range cfg.Routes {
@@ -145,6 +146,13 @@ func (m *metrics) finish(o *observation, outcome string, elapsed time.Duration) 
 	}
 }
 
+// Copy traffic state under one lock; rendering does not block requests.
+func (m *metrics) snapshot() (time.Time, int64, map[string]requestStats, map[string]requestStats) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return time.Now(), m.active, maps.Clone(m.routes), maps.Clone(m.upstreams)
+}
+
 func (g *Gateway) serveMetrics(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")
@@ -156,11 +164,7 @@ func (g *Gateway) serveMetrics(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodHead {
 		return
 	}
-	m := g.metrics
-	m.mu.Lock()
-	active := m.active
-	routes, upstreams := maps.Clone(m.routes), maps.Clone(m.upstreams)
-	m.mu.Unlock()
+	_, active, routes, upstreams := g.metrics.snapshot()
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "# TYPE gateflow_requests_in_flight gauge\ngateflow_requests_in_flight %d\n", active)

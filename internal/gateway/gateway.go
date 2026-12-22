@@ -67,6 +67,7 @@ type Gateway struct {
 	closed          bool
 	metrics         *metrics
 	accessLog       bool
+	dashboard       bool
 	breakers        map[string]*breaker
 }
 
@@ -81,6 +82,7 @@ func New(cfg config.Config, log *slog.Logger) (*Gateway, error) {
 		budget:    &budget{limit: p.MaxBufferedBodyBytes},
 	}
 	g.accessLog = cfg.Observability.AccessLog
+	g.dashboard = cfg.Observability.Dashboard
 	if cfg.Observability.Metrics {
 		g.metrics = newMetrics(cfg)
 	}
@@ -206,6 +208,9 @@ func newTransport(p config.Proxy) *http.Transport {
 // requests whose path it considers unclean, and the gateway must reject them
 // instead of normalizing them.
 func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if g.dashboard && g.metrics != nil && g.serveDashboard(w, r) {
+		return
+	}
 	if g.metrics != nil && r.RequestURI == "/_gateflow/metrics" {
 		g.serveMetrics(w, r)
 		return

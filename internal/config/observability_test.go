@@ -11,6 +11,10 @@ func TestObservabilityConfig(t *testing.T) {
 		valid bool
 	}{
 		{`{}`, true},
+		{`{"observability":{"dashboard":true}}`, false},
+		{`{"observability":{"metrics":true,"dashboard":true}}`, true},
+		{`{"server":{"listen_addr":"0.0.0.0:8080"},"observability":{"metrics":true,"dashboard":true}}`, false},
+		{`{"observability":{"dashboard":null}}`, false},
 		{`{"observability":{"metrics":true,"access_log":true}}`, true},
 		{`{"server":{"listen_addr":"[::1]:8080"},"observability":{"metrics":true}}`, true},
 		{`{"server":{"listen_addr":"0.0.0.0:8080"},"observability":{"metrics":true}}`, false},

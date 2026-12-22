@@ -3,9 +3,9 @@
 GateFlow is a lightweight API gateway written in Go, built as a learning and portfolio project.
 It routes HTTP requests by path prefix to fixed upstream services or load-balanced pools.
 
-> **Status: Phase 4A candidate awaiting verification.** Phase 3B circuit breakers passed
-> owner-reported Windows tests and real-process checks; GitHub CI #6 is green.
-> Opt-in observability is implemented; dashboard and benchmarking remain future work.
+> **Status: Phase 4B dashboard candidate awaiting verification.** Phase 4A passed
+> owner-reported Windows tests, race tests, smoke checks and GitHub CI #7.
+> The embedded local dashboard is implemented; benchmarking remains future work.
 > See [ARCHITECTURE.md](ARCHITECTURE.md) and [PROJECT_STATE.md](PROJECT_STATE.md).
 > This is a learning gateway; do not expose it to untrusted networks.
 
@@ -23,7 +23,7 @@ It routes HTTP requests by path prefix to fixed upstream services or load-balanc
   unavailable members and restore recovered members.
 - Optional route API-key authentication (environment-supplied credentials) and bounded per-client token buckets.
 - Optional circuit breakers per named upstream, shared across routes and pools.
-- Optional loopback-only Prometheus-format metrics and sanitized completion logs.
+- Optional loopback-only Prometheus-format metrics, embedded live dashboard and sanitized completion logs.
 - Failure logs carry only a fixed error class and safe metadata, never raw error text.
 - Clear failure semantics: 400, 401, 404, 408, 413, 429, 501, 502, 503 (body-buffer capacity, no eligible pool member or open circuit), 504.
 - `GET /healthz` liveness endpoint, structured JSON logs, graceful shutdown.
@@ -288,10 +288,10 @@ For the local mock on port 9001, use `configs/breaker-demo.json`. Two immediate 
 should return 200. GateFlow logs only configured upstream name and breaker state on transition.
 
 
-## Observability (Phase 4A)
+## Observability and dashboard (Phase 4)
 
 Run a users mock on port 9001 and GateFlow with `configs/observability-demo.json`.
-Both observability options default to false. Metrics require a numeric loopback
+All observability options default to false. Metrics and dashboard require a numeric loopback
 listener; there is no authentication for the local admin endpoint. Do not expose
 it through another proxy.
 
@@ -308,4 +308,34 @@ derived externally from counter deltas and histogram buckets; no percentile is
 claimed from a single scrape. Metrics are process-local and reset on restart.
 The exact metrics path is excluded from accounting, and access logs omit raw
 paths, queries, client addresses, headers, bodies and raw errors. Dashboard work
-is deferred to Phase 4B.
+is embedded in the binary; see below.
+
+
+### Live traffic dashboard
+
+The observability demo enables `metrics`, `access_log` and `dashboard`.
+Start the users mock and gateway as described above; open
+[the local dashboard](http://127.0.0.1:8080/_gateflow/dashboard) in your browser.
+
+The dashboard samples a same-origin JSON snapshot every two seconds, keeping up
+to 60 intervals in tab memory. It shows lifetime request outcomes, active
+requests, interval throughput, interval mean handler duration, a latency bucket
+distribution, per-route and per-upstream counters, pool health and circuit states.
+Rates and interval latency come from counter deltas, not synthetic data.
+Liveness/unmatched handlers count in overall request statistics just as in the
+metrics endpoint. Dashboard requests themselves do not enter traffic metrics.
+The first sample has no rate; idle intervals have no mean latency. Pausing,
+disconnecting or detecting a restart clears the interval baseline.
+
+`observability.dashboard` requires metrics and is disabled by default.
+The assets and snapshot are served at exact reserved paths, GET/HEAD only,
+and the dashboard rejects nonnumeric/non-loopback Host values. No CDNs,
+frontend installation or Node runtime are needed. The admin surface is not
+authenticated; never publish it or reverse-proxy it to untrusted networks.
+
+Optional frontend logic tests, with Node installed for development:
+```sh
+node --test internal/gateway/dashboard/app.test.cjs
+```
+These test the client calculations and state transitions with a mock DOM;
+they are not browser rendering or end-to-end gateway tests.

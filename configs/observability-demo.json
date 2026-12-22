@@ -1,5 +1,5 @@
 {
-  "observability": {"metrics": true, "access_log": true},
+  "observability": {"metrics": true, "access_log": true, "dashboard": true},
   "upstreams": [
     {
       "name": "users",

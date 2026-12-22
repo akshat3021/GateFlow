@@ -21,7 +21,7 @@ upstreams, and anything requiring a database.
 GateFlow is not described as distributed, production-ready or high-performance. Those words need
 recorded evidence (multi-instance tests, load benchmarks).
 
-## 2. Implemented architecture (Phases 0-4A) [Phase 4A verification pending]
+## 2. Implemented architecture (Phases 0-4B) [Phase 4B verification pending]
 
 ```text
 cmd/gateflow        entry point: flags, wiring, signal handling
@@ -526,14 +526,14 @@ supervisor authorization.
 | 1 | Core HTTP reverse proxy, routing and mock upstream services | Verified on owner Windows and GitHub Actions CI #3 |
 | 2 | Concurrent load balancing and upstream health management | Owner Windows tests, manual tests and CI #4 passed |
 | 3 | Authentication, rate limiting, circuit breakers and reliability policies | 3A verified on Windows and CI #5; 3B Windows checks, manual breaker demo and CI #6 green (owner evidence) |
-| 4 | Metrics, logging and monitoring dashboard | 4A candidate awaiting verification; 4B dashboard not started |
+| 4 | Metrics, logging and monitoring dashboard | 4A approved (Windows tests, manual checks and CI #7 owner evidence); 4B candidate awaiting verification |
 | 5 | Distributed functionality, concurrency verification, security review, failure simulation and benchmarking | Not started |
 | 6 | Deployment, public documentation and release | Not started |
 | 7 | Resume integration and interview preparation | Not started |
 
 Each phase needs explicit authorization after supervisor review.
 
-## 13. Known limitations (Phase 4A)
+## 13. Known limitations (Phase 4B)
 
 - Pool health is sampled, not instantaneous. No cross-backend retries, passive health or weighted selection.
 - No root catch-all route, no per-route method filtering, no upstream base paths.
@@ -545,11 +545,11 @@ Each phase needs explicit authorization after supervisor review.
 - Log classes are heuristic; raw errors are deliberately not available in logs.
 - No WebSocket or other upgrades; upstream traffic is HTTP/1.1.
 - The listener is plain HTTP; TLS termination belongs in front of the gateway for now.
-- Metrics, rate limits and breaker state are local to one process; no trusted proxies. No dashboard yet.
+- Metrics, rate limits and breaker state are local to one process; no trusted proxies. Dashboard has only browser-local recent interval history.
 - Breakers observe header outcomes, not failures after response streaming starts. No application retries.
 - Only the listed forwarding headers are scrubbed; `X-Forwarded-Host` is not generated.
 - `OPTIONS *` is answered by `net/http` itself and never forwarded.
-- Phase 4A has not been compiled or tested in the current environment; see PROJECT_STATE.md.
+- Phase 4B has not been compiled or tested in the current environment; see PROJECT_STATE.md.
 
 
 ## 14. Phase 4A observability contract
@@ -586,5 +586,38 @@ Keep it local. Access logs can be enabled independently on non-loopback listener
   never while holding the statistics lock. No workers, storage or dependencies
   are introduced. Access log output is synchronous and can add latency;
   load/performance impact is not measured yet.
-- Metrics have no persistence or cross-process aggregation. The dashboard,
-  distributed state and benchmarks remain separate future checkpoints.
+- Metrics have no persistence or cross-process aggregation. Distributed state
+  and benchmarks remain future checkpoints.
+
+
+## 15. Phase 4B local monitoring dashboard
+
+The opt-in `observability.dashboard` requires `observability.metrics` and hence
+the numeric loopback listener. The gateway embeds three static files using Go
+embed. Exact reserved targets `/_gateflow/dashboard`, `/_gateflow/dashboard.css`,
+`/_gateflow/dashboard.js` and `/_gateflow/snapshot` are intercepted before traffic
+accounting; GET and HEAD only. Non-loopback/nonnumeric Host values get 403.
+All responses have no-store and restrictive CSP headers. This is still
+an unauthenticated local admin surface, not designed for remote deployment.
+
+The JSON snapshot uses the same synchronized traffic copy as Prometheus.
+It includes configured names, fixed outcomes, counts, duration sum and
+cumulative buckets, in-flight gauges, process start and sample timestamps,
+and separately locked pool/ breaker state. No upstream destinations,
+request bodies, keys or client paths are included. No new counters, workers,
+persistence or dependency are introduced. Health and breaker state are
+sampled separately from traffic and are not a globally atomic snapshot.
+
+The browser uses a single non-overlapping fetch with a five-second deadline
+and a two-second delay after completion. On disconnect it marks retained
+lifetime data stale, clears the rate baseline/history, and retries.
+Pause stops polling; resume obtains a fresh baseline. Restart detection
+uses the process-start timestamp. There are at most 60 points in tab memory.
+Rates use completed-counter deltas over elapsed server sample time; interval
+mean latency uses duration-sum delta divided by completed-count delta.
+The first sample and empty interval do not invent a latency. The overview
+includes all handler routes (including health and unmatched). Histogram
+rendering subtracts adjacent cumulative buckets. Text fields use textContent;
+there is no external chart library or remote scripts.
+The dashboard does not expose control operations, configuration editing,
+live request contents or historical analytics beyond the tab window.

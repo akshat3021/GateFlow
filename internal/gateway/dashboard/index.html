@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GateFlow | Traffic monitor</title>
+  <link rel="stylesheet" href="/_gateflow/dashboard.css">
+  <script defer src="/_gateflow/dashboard.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span><strong>GateFlow</strong><span class="brand-separator"></span><span class="muted">Traffic monitor</span></div>
+    <div class="header-controls"><span id="connection" class="connection" role="status">Connecting</span><button id="pause" type="button" aria-pressed="false">Pause live updates</button></div>
+  </header>
+  <main>
+    <div class="intro"><div><p class="eyebrow">Gateway overview</p><h1>Traffic &amp; reliability</h1></div><div class="update"><span id="updated">Waiting for snapshot</span><a href="/_gateflow/metrics">Raw metrics ↗</a></div></div>
+    <section class="kpis" aria-label="Lifetime traffic summary">
+      <article class="card kpi"><h2>Completed requests</h2><strong id="total">—</strong><small>Since gateway start</small></article>
+      <article class="card kpi"><h2>Throughput</h2><strong id="rate">—</strong><small>Requests / second · last interval</small></article>
+      <article class="card kpi"><h2>Successful responses</h2><strong id="success">—</strong><small>2xx share · since start</small></article>
+      <article class="card kpi"><h2>Mean handler latency</h2><strong id="mean">—</strong><small>Since start · milliseconds</small></article>
+      <article class="card kpi"><h2>In flight</h2><strong id="active">—</strong><small>Active gateway requests</small></article>
+    </section>
+    <section class="charts" aria-label="Live time series">
+      <article class="card chart"><div class="section-head"><div><h2>Request throughput</h2><p>Completed requests per second</p></div><span class="legend"><i></i>All <i class="error-dot"></i>5xx / aborted</span></div><canvas id="traffic-chart" role="img" aria-label="Throughput and server error rates over time"></canvas><p id="traffic-note" class="chart-note">Waiting for two samples.</p></article>
+      <article class="card chart"><div class="section-head"><div><h2>Handler latency</h2><p>Mean duration per sample interval (ms)</p></div><span class="legend"><i class="latency-dot"></i>Mean</span></div><canvas id="latency-chart" role="img" aria-label="Mean handler latency over time"></canvas><p id="latency-note" class="chart-note">Waiting for requests.</p></article>
+    </section>
+    <section class="details" aria-label="Request breakdown">
+      <article class="card outcome-panel"><div class="section-head"><div><h2>Response outcomes</h2><p>All completed handlers since start</p></div></div><div id="outcome-bar" class="outcome-bar" aria-hidden="true"></div><div id="outcomes" class="outcomes"></div></article>
+      <article class="card histogram-panel"><div class="section-head"><div><h2>Latency distribution</h2><p>Non-cumulative handler duration buckets</p></div></div><div id="histogram" class="histogram"></div></article>
+    </section>
+    <section class="card table-card"><div class="section-head"><div><h2>Route traffic</h2><p>Configured prefixes and gateway-handled requests</p></div><label class="search-label"><span class="visually-hidden">Filter routes</span><input id="filter" type="search" placeholder="Filter routes"></label></div><div class="table-scroll"><table><thead><tr><th>Route</th><th>Requests</th><th>2xx</th><th>4xx</th><th>5xx / aborted</th><th>Mean (ms)</th></tr></thead><tbody id="routes"><tr><td colspan="6" class="empty">Waiting for snapshot</td></tr></tbody></table></div></section>
+    <section class="card table-card"><div class="section-head"><div><h2>Upstream services</h2><p>Attempts and circuit state by configured upstream</p></div></div><div class="table-scroll"><table><thead><tr><th>Upstream</th><th>Attempts</th><th>In flight</th><th>2xx</th><th>5xx / aborted</th><th>Circuit</th></tr></thead><tbody id="upstreams"><tr><td colspan="6" class="empty">Waiting for snapshot</td></tr></tbody></table></div></section>
+    <section class="card table-card"><div class="section-head"><div><h2>Pool health</h2><p>Active health check results by pool membership</p></div></div><div class="table-scroll"><table><thead><tr><th>Pool</th><th>Member</th><th>Health</th></tr></thead><tbody id="members"><tr><td colspan="3" class="empty">Waiting for snapshot</td></tr></tbody></table></div></section>
+    <footer><span>Local gateway · process-local counters</span><span>Live history: last 60 sampled intervals, stored only in this tab.</span></footer>
+  </main>
+</body>
+</html>
