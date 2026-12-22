@@ -81,7 +81,7 @@ func (g *Gateway) dashboardSnapshot() dashboardSnapshot {
 
 // The numeric loopback Host restriction also rejects arbitrary DNS hostnames
 // that resolve to loopback. This is not authentication.
-func dashboardLocalHost(host string) bool {
+func adminLocalHost(host string) bool {
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
 	}
@@ -112,7 +112,7 @@ func (g *Gateway) serveDashboard(w http.ResponseWriter, r *http.Request) bool {
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
-	if !dashboardLocalHost(r.Host) {
+	if !adminLocalHost(r.Host) {
 		http.Error(w, "Forbidden", http.StatusForbidden)
 		return true
 	}

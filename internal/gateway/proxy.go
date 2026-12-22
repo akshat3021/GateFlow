@@ -46,6 +46,12 @@ func (rt *route) rewrite(pr *httputil.ProxyRequest) {
 	out.Host = rt.target.Host // the upstream sees its own host, not the client's
 
 	scrubForwarding(out.Header)
+	// The gateway credential is reserved even on unauthenticated routes.
+	for name := range out.Header {
+		if strings.EqualFold(strings.ReplaceAll(name, "_", "-"), "X-API-Key") {
+			delete(out.Header, name)
+		}
+	}
 	out.Header.Del("Expect") // the body is already fully read
 	out.Trailer = nil        // trailers are rejected earlier; never forward any
 	if ip, _, err := net.SplitHostPort(pr.In.RemoteAddr); err == nil {

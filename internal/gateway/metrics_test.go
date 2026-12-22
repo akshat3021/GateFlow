@@ -13,7 +13,9 @@ import (
 
 func metricRequest(g *Gateway, method, path string) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
-	g.ServeHTTP(w, httptest.NewRequest(method, path, nil))
+	r := httptest.NewRequest(method, path, nil)
+	r.Host = "127.0.0.1:8080"
+	g.ServeHTTP(w, r)
 	return w
 }
 

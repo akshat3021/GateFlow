@@ -21,7 +21,7 @@ upstreams, and anything requiring a database.
 GateFlow is not described as distributed, production-ready or high-performance. Those words need
 recorded evidence (multi-instance tests, load benchmarks).
 
-## 2. Implemented architecture (Phases 0-5A) [Phase 5A verification pending]
+## 2. Implemented architecture (Phases 0-5B) [Phase 5B verification pending]
 
 ```text
 cmd/gateflow        entry point: flags, wiring, signal handling
@@ -527,13 +527,13 @@ supervisor authorization.
 | 2 | Concurrent load balancing and upstream health management | Owner Windows tests, manual tests and CI #4 passed |
 | 3 | Authentication, rate limiting, circuit breakers and reliability policies | 3A verified on Windows and CI #5; 3B Windows checks, manual breaker demo and CI #6 green (owner evidence) |
 | 4 | Metrics, logging and monitoring dashboard | 4A approved (Windows tests, manual checks and CI #7 owner evidence); 4B Windows tests and CI #8 green; dashboard traffic demonstrated |
-| 5 | Distributed functionality, concurrency verification, security review, failure simulation and benchmarking | 5A shared limits candidate; 5B and 5C not started |
+| 5 | Distributed functionality, concurrency verification, security review, failure simulation and benchmarking | 5A verified on Windows, real Redis demo and CI #9; 5B candidate; 5C not started |
 | 6 | Deployment, public documentation and release | Not started |
 | 7 | Resume integration and interview preparation | Not started |
 
 Each phase needs explicit authorization after supervisor review.
 
-## 13. Known limitations (Phase 5A)
+## 13. Known limitations (Phase 5B)
 
 - Pool health is sampled, not instantaneous. No cross-backend retries, passive health or weighted selection.
 - No root catch-all route, no per-route method filtering, no upstream base paths.
@@ -549,7 +549,7 @@ Each phase needs explicit authorization after supervisor review.
 - Breakers observe header outcomes, not failures after response streaming starts. No application retries.
 - Only the listed forwarding headers are scrubbed; `X-Forwarded-Host` is not generated.
 - `OPTIONS *` is answered by `net/http` itself and never forwarded.
-- Phase 5A has not been compiled or tested in the current environment; see PROJECT_STATE.md.
+- Phase 5B Go checks are pending; see PHASE5B_REVIEW.md.
 
 
 ## 14. Phase 4A observability contract
@@ -557,7 +557,8 @@ Each phase needs explicit authorization after supervisor review.
 `observability.metrics` and `observability.access_log` are independent opt-ins.
 Metrics require a numeric loopback listener and limit configuration to 256 routes
 and 256 named upstreams. `GET /_gateflow/metrics` (exact target, no query) is
-reserved; HEAD is allowed and other methods receive 405. No traffic passes
+reserved; numeric loopback Host required (403 otherwise), HEAD is allowed and
+other methods receive 405. No traffic passes
 through to an upstream on this path. All other reserved targets stay rejected.
 The endpoint is unauthenticated: a local proxy can expose it unintentionally.
 Keep it local. Access logs can be enabled independently on non-loopback listeners.
@@ -662,3 +663,22 @@ small dependency-free local demo; performance must be measured in 5C.
 No new production infrastructure is required by default.
 
 Reference: https://redis.io/docs/latest/develop/interact/programmability/eval-intro/
+
+
+## 17. Phase 5B security and concurrency verification
+
+Metrics and dashboard assets/snapshot now share the numeric loopback Host
+boundary, in addition to the listener restriction. This mitigates browser
+DNS rebinding through unexpected Host values; it is not a substitute for
+authentication or network isolation. Exact admin requests, including denied
+ones, do not enter data-plane traffic accounting.
+
+The gateway reserves `X-API-Key` for its own authentication. Outbound rewriting
+strips that name and underscore aliases even on public routes; upstream-owned
+`Authorization` is unchanged. Operators using the same header for upstream
+credentials must migrate before upgrading.
+
+Tests exercise the admin Host boundary on real HTTP, public credential removal,
+concurrent auth/quota/metrics accounting, Redis slot exhaustion and cancellation,
+and opt-in concurrent shared quotas against a disposable Redis server.
+No new dependencies or performance claims. See [PHASE5B_REVIEW.md](PHASE5B_REVIEW.md).

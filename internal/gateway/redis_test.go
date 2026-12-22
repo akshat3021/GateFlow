@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"io"
 	"net"
@@ -99,6 +100,15 @@ func TestRedisProxyFailsClosed(t *testing.T) {
 // Opt-in fixture: a disposable local Redis 7+ with noeviction. No FLUSH or
 // global mutations; the isolated namespace and bucket key expire naturally.
 func TestRedisSharedQuotaIntegration(t *testing.T) {
+	testRedisSharedQuota(t, false)
+}
+
+func TestRedisConcurrentSharedQuotaIntegration(t *testing.T) {
+	testRedisSharedQuota(t, true)
+}
+
+func testRedisSharedQuota(t *testing.T, concurrent bool) {
+	t.Helper()
 	addr := os.Getenv("GATEFLOW_TEST_REDIS_ADDR")
 	if addr == "" {
 		t.Skip("set GATEFLOW_TEST_REDIS_ADDR to a disposable local Redis")
@@ -118,22 +128,104 @@ func TestRedisSharedQuotaIntegration(t *testing.T) {
 	a, b := start(t, cfg), start(t, cfg)
 	started := time.Now()
 	accepted, rejected := 0, 0
+	results := make(chan int, 16)
+	begin := make(chan struct{})
 	for i := range 16 {
 		g := a.gw
 		if i%2 == 1 {
 			g = b.gw
 		}
-		w := metricRequest(g, "GET", "/api/42")
-		switch w.Code {
+		if concurrent {
+			go func() {
+				<-begin
+				results <- metricRequest(g, "GET", "/api/42").Code
+			}()
+		} else {
+			results <- metricRequest(g, "GET", "/api/42").Code
+		}
+	}
+	close(begin)
+	for range 16 {
+		switch status := <-results; status {
 		case 200:
 			accepted++
 		case 429:
 			rejected++
 		default:
-			t.Fatalf("unexpected response %d: %s", w.Code, w.Body.String())
+			t.Errorf("unexpected Redis quota response %d", status)
 		}
 	}
 	if accepted < 2 || accepted > 2+int(time.Since(started)/time.Second) || rejected == 0 || up.hits() != accepted {
 		t.Fatalf("shared quota violated or test ran too slowly: allowed=%d denied=%d upstream=%d", accepted, rejected, up.hits())
+	}
+}
+
+// A silent store must not pin admission capacity after request cancellation.
+func TestRedisAdmissionCancellationAndCapacity(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	connected, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+		var b [1]byte
+		if _, err := io.ReadFull(conn, b[:]); err != nil {
+			return
+		}
+		close(connected)
+		_, _ = io.Copy(io.Discard, conn)
+	}()
+	t.Cleanup(func() { _ = ln.Close(); <-done })
+
+	s := newRedisStore(config.RedisConfig{
+		Address: ln.Addr().String(), Namespace: "test",
+		Timeout: config.Duration{Duration: 5 * time.Second},
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		_, _, err := s.eval(ctx, "key", "id", "1000000", "2", "8")
+		result <- err
+	}()
+	select {
+	case <-connected:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Redis peer did not receive a command")
+	}
+	for i := 1; i < cap(s.slots); i++ {
+		s.slots <- struct{}{}
+	}
+	if _, _, err := s.eval(context.Background(), "key", "id", "1000000", "2", "8"); err == nil ||
+		err.Error() != "Redis admission capacity exhausted" {
+		t.Fatalf("saturated store did not reject immediately: %v", err)
+	}
+	cancel()
+	select {
+	case err := <-result:
+		if err == nil {
+			t.Fatal("canceled admission succeeded")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("canceled admission did not return")
+	}
+	for i := 1; i < cap(s.slots); i++ {
+		<-s.slots
+	}
+	if len(s.slots) != 0 {
+		t.Fatal("Redis admission slot leaked")
+	}
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Redis peer connection remained open")
 	}
 }

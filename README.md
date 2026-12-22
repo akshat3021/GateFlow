@@ -3,9 +3,10 @@
 GateFlow is a lightweight API gateway written in Go, built as a learning and portfolio project.
 It routes HTTP requests by path prefix to fixed upstream services or load-balanced pools.
 
-> **Status: Phase 5A shared rate-limit candidate awaiting verification.** Phase 4B
-> passed owner-reported Windows automated tests and CI #8; the dashboard was
-> demonstrated with real traffic. Benchmarking remains future work.
+> **Status: Phase 5B security and concurrency candidate awaiting verification.**
+> Phase 5A passed owner-reported Windows checks, real Redis integration,
+> two-instance failure/recovery smoke tests and CI #9. See [PHASE5B_REVIEW.md](PHASE5B_REVIEW.md).
+> Benchmarking remains future work.
 > See [ARCHITECTURE.md](ARCHITECTURE.md) and [PROJECT_STATE.md](PROJECT_STATE.md).
 > This is a learning gateway; do not expose it to untrusted networks.
 
@@ -241,7 +242,8 @@ Existing configurations remain unchanged. Fields:
   contain a distinct API key of 16–256 visible ASCII characters, excluding comma.
   Send exactly one `X-API-Key` header. Missing, invalid or duplicate credentials return
   401. Keys are compared as fixed-length hashes and the consumed header is removed from the
-  request before forwarding. Public routes preserve their prior forwarding behavior.
+  request before forwarding. The gateway reserves and strips `X-API-Key` and its
+  underscore aliases on every forwarded route, including public routes.
   Change keys by restarting the gateway. Never put real keys into JSON or commit them.
 - `rate_limit`: optional object with required integer fields
   `requests_per_second` (1–10000), `burst` (1–10000) and `max_clients` (1–4096).
@@ -292,8 +294,9 @@ should return 200. GateFlow logs only configured upstream name and breaker state
 
 Run a users mock on port 9001 and GateFlow with `configs/observability-demo.json`.
 All observability options default to false. Metrics and dashboard require a numeric loopback
-listener; there is no authentication for the local admin endpoint. Do not expose
-it through another proxy.
+listener and reject Host values that are not numeric loopback addresses (use
+`127.0.0.1` or `[::1]`, not `localhost`). This reduces DNS-rebinding exposure
+but is not authentication. Do not expose these endpoints through another proxy.
 
 ```bat
 curl.exe -i http://127.0.0.1:8080/api/users/42
