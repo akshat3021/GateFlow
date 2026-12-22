@@ -7,9 +7,10 @@ import (
 
 // RateLimit specifies a token bucket per route and client identity.
 type RateLimit struct {
-	RequestsPerSecond int `json:"requests_per_second"`
-	Burst             int `json:"burst"`
-	MaxClients        int `json:"max_clients"`
+	RequestsPerSecond int    `json:"requests_per_second"`
+	Burst             int    `json:"burst"`
+	MaxClients        int    `json:"max_clients"`
+	Backend           string `json:"backend"`
 }
 
 func validatePolicies(routes []Route) error {
@@ -34,6 +35,9 @@ func validatePolicies(routes []Route) error {
 			continue
 		}
 		l := r.RateLimit
+		if l.Backend != "" && l.Backend != "memory" && l.Backend != "redis" {
+			errs = append(errs, fmt.Errorf("%s.rate_limit.backend: must be memory or redis", at))
+		}
 		errs = append(errs,
 			checkRange(at+".rate_limit.requests_per_second", int64(l.RequestsPerSecond), 1, 10000),
 			checkRange(at+".rate_limit.burst", int64(l.Burst), 1, 10000),

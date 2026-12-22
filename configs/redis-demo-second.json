@@ -1,0 +1,10 @@
+{
+  "server": {"listen_addr": "127.0.0.1:8081"},
+  "redis": {"address": "127.0.0.1:6379", "namespace": "gateflow-demo", "timeout": "500ms"},
+  "observability": {"metrics": true, "access_log": true, "dashboard": true},
+  "upstreams": [{"name": "users", "url": "http://127.0.0.1:9001"}],
+  "routes": [
+    {"path_prefix": "/api/shared", "upstream": "users", "strip_prefix": true,
+      "rate_limit": {"backend": "redis", "requests_per_second": 1, "burst": 2, "max_clients": 16}}
+  ]
+}

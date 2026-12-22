@@ -83,6 +83,10 @@ func New(cfg config.Config, log *slog.Logger) (*Gateway, error) {
 	}
 	g.accessLog = cfg.Observability.AccessLog
 	g.dashboard = cfg.Observability.Dashboard
+	var redis *redisStore
+	if cfg.Redis != nil {
+		redis = newRedisStore(*cfg.Redis)
+	}
 	if cfg.Observability.Metrics {
 		g.metrics = newMetrics(cfg)
 	}
@@ -133,6 +137,12 @@ func New(cfg config.Config, log *slog.Logger) (*Gateway, error) {
 		policy, err := newRoutePolicy(r)
 		if err != nil {
 			return nil, fmt.Errorf("route %q: %w", r.PathPrefix, err)
+		}
+		if r.RateLimit != nil && r.RateLimit.Backend == "redis" {
+			if redis == nil {
+				return nil, errors.New("redis rate-limit backend requires a store")
+			}
+			policy.redis = newRedisLimiter(redis, r)
 		}
 		rt.policy = policy
 		if r.UpstreamPool != "" {

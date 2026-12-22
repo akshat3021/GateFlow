@@ -12,7 +12,7 @@ upstream HTTP services.
 - Inside the boundary: HTTP listener, configuration, routing, authentication, rate limiting,
   load balancing, health checking, circuit breaking, metrics, logging.
 - Outside the boundary: upstream services, TLS termination in front of the gateway, any
-  orchestrator, and (optionally, later) Redis.
+  orchestrator, and optional Redis.
 
 Out of scope for the initial release unless specifically approved: streaming responses,
 protocol upgrades (WebSocket), dynamic or hot-reloaded configuration, service discovery, mTLS to
@@ -21,7 +21,7 @@ upstreams, and anything requiring a database.
 GateFlow is not described as distributed, production-ready or high-performance. Those words need
 recorded evidence (multi-instance tests, load benchmarks).
 
-## 2. Implemented architecture (Phases 0-4B) [Phase 4B verification pending]
+## 2. Implemented architecture (Phases 0-5A) [Phase 5A verification pending]
 
 ```text
 cmd/gateflow        entry point: flags, wiring, signal handling
@@ -429,9 +429,9 @@ mutex from monotonic elapsed time, using integer credit (one token = one billion
 Map entries and LRU order are bounded; at capacity only a fully refilled oldest entry may be
 evicted, otherwise a new identity gets 429. No timer workers, no per-client cleanup goroutines,
 and no token refunds. The aggregate configured capacity is bounded at 65536. Rate limiting
-runs before request-body buffering and pool reservation. The limiter is not shared across
-processes and does not bound connection counts or authentication attempts. Shared Redis
-limiting remains planned, as does trusted-proxy mode.
+runs before request-body buffering and pool reservation. The default limiter is not shared across processes and does not bound
+connection counts or authentication attempts. Phase 5A adds an optional Redis
+mode (section 16); trusted-proxy mode remains planned.
 
 ## 9. Security model
 
@@ -526,14 +526,14 @@ supervisor authorization.
 | 1 | Core HTTP reverse proxy, routing and mock upstream services | Verified on owner Windows and GitHub Actions CI #3 |
 | 2 | Concurrent load balancing and upstream health management | Owner Windows tests, manual tests and CI #4 passed |
 | 3 | Authentication, rate limiting, circuit breakers and reliability policies | 3A verified on Windows and CI #5; 3B Windows checks, manual breaker demo and CI #6 green (owner evidence) |
-| 4 | Metrics, logging and monitoring dashboard | 4A approved (Windows tests, manual checks and CI #7 owner evidence); 4B candidate awaiting verification |
-| 5 | Distributed functionality, concurrency verification, security review, failure simulation and benchmarking | Not started |
+| 4 | Metrics, logging and monitoring dashboard | 4A approved (Windows tests, manual checks and CI #7 owner evidence); 4B Windows tests and CI #8 green; dashboard traffic demonstrated |
+| 5 | Distributed functionality, concurrency verification, security review, failure simulation and benchmarking | 5A shared limits candidate; 5B and 5C not started |
 | 6 | Deployment, public documentation and release | Not started |
 | 7 | Resume integration and interview preparation | Not started |
 
 Each phase needs explicit authorization after supervisor review.
 
-## 13. Known limitations (Phase 4B)
+## 13. Known limitations (Phase 5A)
 
 - Pool health is sampled, not instantaneous. No cross-backend retries, passive health or weighted selection.
 - No root catch-all route, no per-route method filtering, no upstream base paths.
@@ -545,11 +545,11 @@ Each phase needs explicit authorization after supervisor review.
 - Log classes are heuristic; raw errors are deliberately not available in logs.
 - No WebSocket or other upgrades; upstream traffic is HTTP/1.1.
 - The listener is plain HTTP; TLS termination belongs in front of the gateway for now.
-- Metrics, rate limits and breaker state are local to one process; no trusted proxies. Dashboard has only browser-local recent interval history.
+- Metrics, default rate limits and breaker state are local to one process; no trusted proxies. Dashboard has only browser-local recent interval history.
 - Breakers observe header outcomes, not failures after response streaming starts. No application retries.
 - Only the listed forwarding headers are scrubbed; `X-Forwarded-Host` is not generated.
 - `OPTIONS *` is answered by `net/http` itself and never forwarded.
-- Phase 4B has not been compiled or tested in the current environment; see PROJECT_STATE.md.
+- Phase 5A has not been compiled or tested in the current environment; see PROJECT_STATE.md.
 
 
 ## 14. Phase 4A observability contract
@@ -621,3 +621,44 @@ rendering subtracts adjacent cumulative buckets. Text fields use textContent;
 there is no external chart library or remote scripts.
 The dashboard does not expose control operations, configuration editing,
 live request contents or historical analytics beyond the tab window.
+
+
+## 16. Phase 5A shared rate limiting
+
+Only rate-limit admission is shared. Route/auth configuration, connection pools,
+health, circuit breakers, counters and dashboard history remain process-local.
+Each configured Redis route derives a versioned key from namespace, route
+prefix, rate, burst, client cap and ordered API-key environment names. Same
+configuration must be installed on both gateways. Changing configuration or
+namespace creates a different quota; changing key values with identical names
+and order retains the slot quota. Never mix incompatible deployments.
+
+A single sorted set stores pseudonymous identity hashes as members, with
+integer-microsecond virtual full-refill deadlines as scores. Hashing IP
+addresses is not anonymization. The script reads Redis TIME, removes fully
+refilled buckets, checks capacity, and admits a request only if adding its
+token interval stays within burst debt. Interval is ceil(1e6/rate) microseconds
+(conservatively rounded). Redis executes the script atomically, preventing
+two gateways from admitting the same available token. On denial there is no
+new debt. At most max_clients outstanding identities per route; a new identity
+cannot evict an unrefilled bucket. Expiration is after the latest full-refill
+deadline plus one second. The script performs bounded work (max 4096 entries
+per route) and uses one key. Server time is wall time; major clock adjustments
+may alter refill behavior. Redis loss, eviction or unpreserved restart can
+reset quotas. Use noeviction and an isolated dedicated local instance.
+
+Redis is optional, numeric loopback only and requires an operator-supplied
+namespace and timeout <= 2s. The read + Redis admission + proxy duration
+must remain below the server write timeout. Redis 7+ standalone is targeted;
+no auth/TLS/remote endpoints, replication or cluster support. The narrow
+standard-library RESP2 client uses a new connection per admission, bounded
+to 32 concurrent decisions per gateway, a context-derived I/O deadline and
+a bounded expected integer response. There is no retry or queuing: timeout,
+store error, malformed reply or local saturation returns 503 before any
+upstream work. A timed-out command might already have spent a token; no
+refund or retry. Rate exhaustion returns 429 with Retry-After. Memory-only
+routes do not consult Redis. This trades connection setup overhead for a
+small dependency-free local demo; performance must be measured in 5C.
+No new production infrastructure is required by default.
+
+Reference: https://redis.io/docs/latest/develop/interact/programmability/eval-intro/

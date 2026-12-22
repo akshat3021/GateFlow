@@ -3,9 +3,9 @@
 GateFlow is a lightweight API gateway written in Go, built as a learning and portfolio project.
 It routes HTTP requests by path prefix to fixed upstream services or load-balanced pools.
 
-> **Status: Phase 4B dashboard candidate awaiting verification.** Phase 4A passed
-> owner-reported Windows tests, race tests, smoke checks and GitHub CI #7.
-> The embedded local dashboard is implemented; benchmarking remains future work.
+> **Status: Phase 5A shared rate-limit candidate awaiting verification.** Phase 4B
+> passed owner-reported Windows automated tests and CI #8; the dashboard was
+> demonstrated with real traffic. Benchmarking remains future work.
 > See [ARCHITECTURE.md](ARCHITECTURE.md) and [PROJECT_STATE.md](PROJECT_STATE.md).
 > This is a learning gateway; do not expose it to untrusted networks.
 
@@ -31,7 +31,7 @@ It routes HTTP requests by path prefix to fixed upstream services or load-balanc
 
 ## Prerequisites
 
-- Go 1.26 or newer, and Git. No Docker, Redis or database.
+- Go 1.26 or newer, and Git. No Docker, Redis or database required for default in-memory mode. Redis 7+ is optional for the shared-limit demonstration.
 - A compatible C compiler only if you want to run the race detector locally (`go test -race`);
   Linux CI always runs it.
 
@@ -339,3 +339,46 @@ node --test internal/gateway/dashboard/app.test.cjs
 ```
 These test the client calculations and state transitions with a mock DOM;
 they are not browser rendering or end-to-end gateway tests.
+
+
+## Optional shared Redis rate limiting (Phase 5A)
+
+Use a disposable Redis 7+ instance bound to numeric loopback, with
+`maxmemory-policy noeviction`. Do not expose Redis or the admin dashboard.
+The two supplied configs select Redis for `/api/shared` and use identical
+policies and namespace with different listener ports:
+
+```bat
+bin\mock-upstream.exe -name users -listen 127.0.0.1:9001
+bin\gateflow.exe -config configs\redis-demo.json
+bin\gateflow.exe -config configs\redis-demo-second.json
+```
+
+Run these in separate terminals. Send a rapid burst across both ports in a
+fourth terminal:
+
+```bat
+curl.exe -i http://127.0.0.1:8080/api/shared/42 & curl.exe -i http://127.0.0.1:8081/api/shared/42 & curl.exe -i http://127.0.0.1:8080/api/shared/42
+```
+
+Within one refill interval from a full bucket, two admissions succeed and
+additional requests are limited (429). If Redis becomes unavailable, shared
+routes return 503 and never fall back to local quotas; liveness still works.
+Redis restarts without preserved state or key eviction reset quotas, so this
+is a local engineering demo, not a high-availability or strict durability claim.
+
+To run the real Redis integration test (opt-in, no global Redis mutations):
+```bat
+set "GATEFLOW_TEST_REDIS_ADDR=127.0.0.1:6379"
+go test -race -count=1 -run "^TestRedisSharedQuotaIntegration$" ./internal/gateway
+set "GATEFLOW_TEST_REDIS_ADDR="
+```
+
+Default routes keep the local token bucket. For shared state, set
+`rate_limit.backend` to `redis` and supply the root `redis` object
+(address, namespace, bounded timeout). Every instance must use the same Redis
+address, namespace, route prefix, rate/burst/cap and API-key environment names
+in the same order with equivalent credentials. Policies with different
+settings use different quota keys. Shared limiting uses integer-microsecond
+virtual refill times and atomic Redis Lua evaluation; see architecture for
+limitations. Redis is not required by normal tests or the normal executable.

@@ -18,6 +18,7 @@ import (
 type routePolicy struct {
 	keys    [][sha256.Size]byte
 	limiter *limiter
+	redis   *redisLimiter
 }
 
 func newRoutePolicy(r config.Route) (*routePolicy, error) {
@@ -38,7 +39,7 @@ func newRoutePolicy(r config.Route) (*routePolicy, error) {
 		}
 		p.keys = append(p.keys, digest)
 	}
-	if r.RateLimit != nil {
+	if r.RateLimit != nil && r.RateLimit.Backend != "redis" {
 		p.limiter = newLimiter(*r.RateLimit)
 	}
 	return p, nil
@@ -111,7 +112,7 @@ func (p *routePolicy) admit(w http.ResponseWriter, r *http.Request) bool {
 		}
 		identity = strconv.Itoa(id)
 	}
-	if p.limiter == nil {
+	if p.limiter == nil && p.redis == nil {
 		return true
 	}
 	if identity == "" {
@@ -122,7 +123,20 @@ func (p *routePolicy) admit(w http.ResponseWriter, r *http.Request) bool {
 			return false
 		}
 	}
-	allowed, retry := p.limiter.allow(identity)
+	var allowed bool
+	var retry time.Duration
+	if p.redis != nil {
+		var err error
+		allowed, retry, err = p.redis.allow(r.Context(), identity)
+		if err != nil {
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Retry-After", "1")
+			http.Error(w, "rate limit unavailable", http.StatusServiceUnavailable)
+			return false
+		}
+	} else {
+		allowed, retry = p.limiter.allow(identity)
+	}
 	if !allowed {
 		seconds := (retry + time.Second - 1) / time.Second
 		w.Header().Set("Retry-After", strconv.FormatInt(int64(seconds), 10))

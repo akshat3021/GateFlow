@@ -47,6 +47,7 @@ type Config struct {
 	UpstreamPools []UpstreamPool `json:"upstream_pools"`
 	HealthCheck   HealthCheck    `json:"health_check"`
 	Observability Observability  `json:"observability"`
+	Redis         *RedisConfig   `json:"redis"`
 }
 
 // Observability enables local metrics, the dashboard and sanitized completion logs.
@@ -277,7 +278,7 @@ func strictValue(dec *json.Decoder, path string) error {
 
 // validate checks every section, then the rules that span sections.
 func (c Config) validate() error {
-	errs := []error{c.Server.validate(), c.Proxy.validate(), validateRouting(c.Upstreams, c.UpstreamPools, c.Routes), c.HealthCheck.validate(), validatePolicies(c.Routes)}
+	errs := []error{c.Server.validate(), c.Proxy.validate(), validateRouting(c.Upstreams, c.UpstreamPools, c.Routes), c.HealthCheck.validate(), validatePolicies(c.Routes), validateRedis(c)}
 	if c.Observability.Dashboard && !c.Observability.Metrics {
 		errs = append(errs, errors.New("observability.dashboard: requires observability.metrics"))
 	}
