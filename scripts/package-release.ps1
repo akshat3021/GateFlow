@@ -53,6 +53,11 @@ try {
     foreach ($file in @('LICENSE', 'README.md', 'DEPLOYMENT.md', 'CHANGELOG.md', 'SECURITY.md', 'PERFORMANCE_REPORT.md', 'BENCHMARKS.md', 'ARCHITECTURE.md', 'USAGE.md')) {
         Copy-Item -LiteralPath $file -Destination $stage
     }
+    $imageDir = Join-Path $stage 'docs/images'
+    New-Item -ItemType Directory -Path $imageDir -Force | Out-Null
+    foreach ($file in @('dashboard-traffic.webp', 'dashboard-routes.webp')) {
+        Copy-Item -LiteralPath (Join-Path 'docs/images' $file) -Destination $imageDir
+    }
     $evidenceDir = Join-Path $stage 'benchmarks/2026-12-22'
     New-Item -ItemType Directory -Path $evidenceDir -Force | Out-Null
     foreach ($file in @('matrix.txt', 'redis.txt', 'sustained.txt', 'alloc.txt', 'verification.txt')) {
