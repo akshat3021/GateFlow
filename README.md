@@ -1,6 +1,6 @@
-# GateFlow
+# GateFlow — HTTP API Gateway in Go
 
-**A lightweight HTTP API gateway and traffic manager built in Go.**
+**A lightweight, configuration-driven gateway and traffic manager with Redis-backed distributed rate limiting.**
 
 Route requests, balance traffic across healthy upstreams, enforce quotas, isolate failures and observe gateway behavior from a live, embedded dashboard.
 
@@ -12,6 +12,7 @@ Route requests, balance traffic across healthy upstreams, enforce quotas, isolat
 [Download v0.1.0](https://github.com/akshat3021/GateFlow/releases/tag/v0.1.0) ·
 [Quick start](#quick-start) ·
 [Architecture](#architecture) ·
+[Design decisions](#design-decisions) ·
 [Performance](#measured-performance)
 
 ## Live observability
@@ -55,6 +56,14 @@ flowchart LR
 - **Telemetry:** bounded metric labels and process-local counters feed the dashboard without storing unbounded request history.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the detailed design, concurrency decisions and trade-offs.
+
+## Design decisions
+
+- **Token bucket instead of fixed windows.** Tokens refill continuously at the configured rate, allowing short bursts up to a bounded capacity without a fixed-window reset spike. In-memory buckets use integer credit and a mutex for concurrent admission; the client table is bounded, and a new identity cannot evict a bucket with outstanding quota debt.
+- **Circuit breakers per named upstream.** Consecutive upstream 5xx responses or pre-response transport failures can open the circuit. After a cooldown, exactly one half-open trial is admitted across routes and pools sharing that upstream. Success closes the circuit; failure or an inconclusive trial reopens it. Active health checks complement this mechanism. The trade-off is temporarily rejecting traffic to a recovering service.
+- **Local versus shared quotas.** In-memory admission is process-local and avoids network calls. For gateways with the same namespace and rate-limit policy, Redis uses an atomic Lua operation and the Redis server clock to share quota state. This adds a remote dependency and a TCP connection per decision. Redis errors fail closed with HTTP 503 rather than allowing quota bypass; exhausted quotas return HTTP 429.
+- **Round-robin versus least-connections.** Round-robin distributes requests predictably among eligible upstreams; least-connections prefers the fewest active requests, helping when request durations differ. Both exclude unhealthy or unavailable members; active requests are not automatically replayed to another upstream on failure.
+- **Embedded observability.** The dashboard ships with the Go binary, avoiding a separate frontend service. Bounded labels and process-local counters keep metric cardinality controlled, but do not provide durable or cross-instance history.
 
 ## Quick start
 
@@ -110,7 +119,16 @@ Sustained fixed-route loopback workload, 16 concurrent clients, on a two-core In
 | Recorded failed requests | 0 |
 | Duration | 15.104 s |
 
-Across the separate matrix and sustained workloads, **79,104 measured requests succeeded with zero recorded failures**. Redis admission was substantially slower than in-memory admission on the tested Windows/WSL setup.
+Across the separate matrix and sustained workloads, **79,104 measured requests succeeded with zero recorded failures**.
+
+Rate-limiting comparison on the same Windows laptop, with local Redis in WSL (32 concurrent clients, two runs of 800 permitted requests per configuration):
+
+| Admission backend | Median successful requests/s | Median run-level P95 |
+|---|---:|---:|
+| In-memory | 2,754 | 22.00 ms |
+| Redis-backed | 162 | 253.04 ms |
+
+In this fixture, in-memory throughput was about 17× higher. Redis trades local admission speed for shared quota enforcement; its per-decision TCP connection and Lua operation are possible contributors to the measured difference, not separately isolated bottlenecks. The table measures end-to-end HTTP performance, not rate-limiter execution time.
 
 These are controlled local, closed-loop measurements without TLS, not production capacity or reliability guarantees. See the [performance report](PERFORMANCE_REPORT.md) for evidence and limitations, and [benchmark guide](BENCHMARKS.md) for reproducible commands.
 
