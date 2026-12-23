@@ -681,7 +681,7 @@ credentials must migrate before upgrading.
 Tests exercise the admin Host boundary on real HTTP, public credential removal,
 concurrent auth/quota/metrics accounting, Redis slot exhaustion and cancellation,
 and opt-in concurrent shared quotas against a disposable Redis server.
-No new dependencies or performance claims. See [PHASE5B_REVIEW.md](PHASE5B_REVIEW.md).
+No new dependencies or performance claims. See [PHASE5B_REVIEW.md](docs/dev/PHASE5B_REVIEW.md).
 
 
 ## 18. Phase 5C performance engineering
